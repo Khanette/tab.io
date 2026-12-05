@@ -1,0 +1,111 @@
+#pragma once
+
+#include "../model/TabModel.h"
+#include "Theme.h"
+#include "Localization.h"
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
+
+namespace notate {
+
+class ArticulationDialogComponent : public juce::Component {
+public:
+    ArticulationDialogComponent(ArticulationMap currentMap,
+                                std::function<void(const ArticulationMap&)> onApplyCallback);
+    ~ArticulationDialogComponent() override = default;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    void populateNoteCombo(juce::ComboBox& cb);
+    void setupRangeSlider(juce::Slider& s, juce::Label& valueLbl);
+    void updateVelocityRangeLabels();
+    void updatePresetHint(const juce::String& presetName);
+    void loadFromMap(const ArticulationMap& m);
+    ArticulationMap collectMap() const;
+
+    ArticulationMap map;
+    std::function<void(const ArticulationMap&)> onApply;
+
+    // Header
+    juce::Label presetLbl { {}, "VST Articulation Preset:" };
+    juce::ComboBox presetCombo;
+
+    // Left Column: Velocity Bands & Engine Behavior
+    juce::Label leftHeader { {}, "VELOCITY BANDS & ENGINE RULES (EVOLUTION / SHREDDAGE 3)" };
+    juce::ToggleButton useVelRangesToggle { "Trigger Articulations by Velocity Bands (Evolution / S3 TACT)" };
+
+    juce::Label deadVelLbl { {}, "Dead Note (X):" };
+    juce::Slider deadVelRange;
+    juce::Label deadVelVal;
+
+    juce::Label pmVelLbl { {}, "Palm Mute (P.M.):" };
+    juce::Slider pmVelRange;
+    juce::Label pmVelVal;
+
+    juce::Label susVelLbl { {}, "Sustain (Normal):" };
+    juce::Slider susVelRange;
+    juce::Label susVelVal;
+
+    juce::Label squealVelLbl { {}, "Squeal / P.H.:" };
+    juce::Slider squealVelRange;
+    juce::Label squealVelVal;
+
+    juce::ToggleButton nonLatchingKsToggle { "Non-Latching Keyswitches (Hold across NoteOn)" };
+    juce::ToggleButton legatoHopoToggle    { "Native Legato Overlap for H/P (Hammer/Pull)" };
+    juce::ToggleButton legatoSlideToggle   { "Native Legato Overlap for Slides" };
+    juce::ToggleButton midiGuitarToggle    { "MIDI Guitar Mode (Strings 1-6 -> Ch 1-6, Kontakt Omni)" };
+    juce::ToggleButton sustainPedalToggle  { "Send Sustain Pedal (CC#64) for Let Ring" };
+
+    juce::Label octaveLbl { {}, "MIDI Octave Shift:" };
+    juce::ComboBox octaveCombo;
+
+    // Right Column: Keyswitches & CC
+    juce::Label rightHeader { {}, "KEYSWITCHES, BEND & VIBRATO" };
+
+    juce::Label pbRangeLbl { {}, "Pitch Bend Range (Semitones):" };
+    juce::Slider pbRangeSlider;
+
+    juce::Label sustainLbl { {}, "Sustain Keyswitch:" };
+    juce::ComboBox sustainCombo;
+
+    juce::Label pmLbl { {}, "Palm Mute Keyswitch:" };
+    juce::ComboBox pmCombo;
+
+    juce::Label deadLbl { {}, "Dead Note (X) Keyswitch:" };
+    juce::ComboBox deadCombo;
+
+    juce::Label hopoLbl { {}, "Hammer-On / Pull-Off KS:" };
+    juce::ComboBox hopoCombo;
+
+    juce::Label slideLbl { {}, "Slide Keyswitch:" };
+    juce::ComboBox slideCombo;
+
+    juce::Label harmLbl { {}, "Natural Harmonic KS:" };
+    juce::ComboBox harmCombo;
+
+    juce::Label pinchHarmLbl { {}, "Pinch Harmonic / Squeal KS:" };
+    juce::ComboBox pinchHarmCombo;
+
+    juce::Label downstrokeKsLbl { {}, "Downstrum Pick KS:" };
+    juce::ComboBox downstrokeKsCombo;
+
+    juce::Label upstrokeKsLbl { {}, "Upstrum Pick KS:" };
+    juce::ComboBox upstrokeKsCombo;
+
+    juce::Label strumSpreadLbl { {}, "Strum Spread (Quarters):" };
+    juce::Slider strumSpreadSlider;
+
+    juce::Label pmGateLbl { {}, "Palm Mute Gate Length:" };
+    juce::Slider pmGateSlider;
+
+    juce::Label vibDepthLbl { {}, "Vibrato Depth (CC#1):" };
+    juce::Slider vibDepthSlider;
+
+    // Footer
+    juce::Label hintLabel;
+    juce::TextButton applyBtn { "Apply & Close" };
+};
+
+} // namespace notate

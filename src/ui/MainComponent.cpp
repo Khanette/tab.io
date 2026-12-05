@@ -1,0 +1,1726 @@
+#include "MainComponent.h"
+
+namespace notate {
+
+MainComponent::MainComponent()
+    : menuBar(this), inspectorPanel(audioEngine) {
+    setLookAndFeel(&lnf);
+
+    // Start with a clean empty song (no demo riff) and show the Guitar Pro 8-style Welcome Screen
+    song = Song();
+    song.title = "Untitled Tab";
+    song.artist = "";
+    song.tempo = 120.0;
+    song.tracks.push_back(Track::createGuitar6String("Electric Guitar"));
+    for (int i = 0; i < 4; ++i)
+        song.appendMeasure(4, 4);
+
+    juce::String audioErr;
+    if (!audioEngine.initialiseAudio(audioErr))
+        setStatusMessage(i18n::tr("Audio device warning: ", "Ses aygıtı uyarısı: ") + audioErr);
+    else
+        setStatusMessage(i18n::tr("Ready - Load a VST/VST3 instrument on the right panel and press Space to play in real time.",
+                                  "Hazır - Sağ panelden kanalınız için VST/VST3 enstrüman yükleyip Space ile gerçek zamanlı çalabilirsiniz."));
+
+    audioEngine.syncTracksWithSong(song);
+
+    // Wire Score callbacks
+    scoreComponent.setSong(&song);
+    scoreComponent.onSongModified = [this]() { onSongEdited(); };
+    scoreComponent.onCursorMoved = [this](const CursorPos& c) {
+        if (!audioEngine.isPlaying())
+            audioEngine.setPlayheadPosition(c.measureIndex, c.beatIndex);
+        syncAllUiFromCursor();
+    };
+    scoreComponent.onAuditionNote = [this](int trackIdx, const Note& note) {
+        if (!transportBar.isAuditionEnabled()) return;
+        if (trackIdx >= 0 && trackIdx < static_cast<int>(song.tracks.size())) {
+            if (!audioEngine.hasTrackInstrument(trackIdx)) {
+                setStatusMessage(i18n::tr("No VST/VST3 instrument loaded on this track - click '+ Load VSTi / VST3 Instrument' on the right panel.",
+                                          "Bu kanalda VST/VST3 enstrüman yüklü değil - Sağ panelden '+ VSTi / VST3 Enstrüman Yükle' tıklayın."));
+                return;
+            }
+            audioEngine.auditionNote(trackIdx, song.tracks[static_cast<size_t>(trackIdx)], note);
+        }
+    };
+    scoreComponent.onAuditionBeat = [this](int trackIdx, const Beat& beat) {
+        if (!transportBar.isAuditionEnabled()) return;
+        if (trackIdx >= 0 && trackIdx < static_cast<int>(song.tracks.size()) && audioEngine.hasTrackInstrument(trackIdx))
+            audioEngine.auditionBeat(trackIdx, song.tracks[static_cast<size_t>(trackIdx)], beat);
+    };
+    scoreComponent.onTogglePlay = [this]() {
+        if (audioEngine.isPlaying()) audioEngine.pause();
+        else {
+            auto cur = scoreComponent.getCursor();
+            audioEngine.setPlayheadPosition(cur.measureIndex, cur.beatIndex);
+            audioEngine.play();
+        }
+        transportBar.setPlaying(audioEngine.isPlaying());
+    };
+    scoreComponent.onStopPlay = [this]() {
+        audioEngine.stop();
+        transportBar.setPlaying(false);
+        scoreComponent.setPlayhead(0, 0, false);
+        transportBar.setPositionDisplay(1, 1, song.tempo);
+    };
+    scoreComponent.onStatusHint = [this](const juce::String& msg) {
+        setStatusMessage(msg);
+    };
+    scoreComponent.onRequestAiFill = [this]() { doOpenAiFillDialog(); };
+    scoreComponent.onRequestChordDialog = [this]() { doOpenChordDialog(); };
+
+    scoreViewport.setViewedComponent(&scoreComponent, false);
+    scoreViewport.setScrollBarsShown(true, true);
+
+    // Wire TransportBar
+    transportBar.setTempoValue(song.tempo);
+    transportBar.onPlayPause = [this]() {
+        if (audioEngine.isPlaying()) {
+            audioEngine.pause();
+        } else {
+            bool anyVst = false;
+            for (size_t i = 0; i < song.tracks.size(); ++i)
+                if (audioEngine.hasTrackInstrument(static_cast<int>(i))) { anyVst = true; break; }
+            if (!anyVst)
+                setStatusMessage(i18n::tr("Warning: No VST/VST3 instrument loaded on any track! Load a VST instrument on the right panel.",
+                                          "Uyarı: Hiçbir kanalda VST/VST3 enstrüman yüklü değil! Sağ panelden bir VST yükleyin."));
+            audioEngine.play();
+        }
+        transportBar.setPlaying(audioEngine.isPlaying());
+        scoreComponent.grabKeyboardFocus();
+    };
+    transportBar.onStop = [this]() {
+        audioEngine.stop();
+        transportBar.setPlaying(false);
+        scoreComponent.setPlayhead(0, 0, false);
+        transportBar.setPositionDisplay(1, 1, song.tempo);
+        scoreComponent.grabKeyboardFocus();
+    };
+    transportBar.onRewind = [this]() {
+        audioEngine.setPlayheadPosition(0, 0);
+        auto cur = scoreComponent.getCursor();
+        cur.measureIndex = 0; cur.beatIndex = 0;
+        scoreComponent.setCursor(cur);
+        scoreViewport.setViewPosition(0, 0);
+    };
+    transportBar.onLoopChanged = [this](bool enabled) {
+        int lastM = std::max(0, song.getMeasureCount() - 1);
+        audioEngine.setLoopMeasures(0, lastM);
+        audioEngine.setLoopEnabled(enabled);
+        scoreComponent.setLoopRange(enabled, 0, lastM);
+    };
+    transportBar.onMetronomeChanged = [this](bool enabled) {
+        audioEngine.setMetronomeEnabled(enabled);
+    };
+    transportBar.onTempoChanged = [this](double bpm) {
+        song.tempo = bpm;
+        audioEngine.updateTimeline(song);
+        scoreComponent.repaint();
+    };
+    transportBar.onTimeSigChanged = [this](int num, int den) {
+        int mIdx = scoreComponent.getCursor().measureIndex;
+        song.setMeasureTimeSignature(mIdx, num, den);
+        scoreComponent.setCursor(scoreComponent.getCursor());
+        onSongEdited();
+        scoreComponent.refreshLayout();
+        setStatusMessage(i18n::tr("Measure ", "Ölçü ") + juce::String(mIdx + 1) + " -> " +
+                         juce::String(num) + "/" + juce::String(den));
+    };
+    transportBar.onNotationToggle = [this](bool show) {
+        scoreComponent.setShowStandardNotation(show);
+    };
+    transportBar.onZoomChanged = [this](float z) {
+        scoreComponent.setZoom(z);
+    };
+    transportBar.onOpenPluginManager = [this]() {
+        openPluginBrowser(scoreComponent.getCursor().trackIndex, true, -1, false);
+    };
+    transportBar.onOpenAudioSettings = [this]() { openAudioSettings(); };
+    transportBar.onOpenPdfImageImport = [this]() { doImportPdfOrImage(); };
+    transportBar.onExportWav = [this]() { doExportWav(); };
+    transportBar.onAiFill = [this]() { doOpenAiFillDialog(); };
+
+    // Wire TechniqueToolbar
+    techniqueToolbar.onDurationSelected = [this](Duration d) { scoreComponent.setDurationAtCursor(d); };
+    techniqueToolbar.onToggleDot        = [this]() { scoreComponent.toggleDottedAtCursor(); };
+    techniqueToolbar.onToggleTriplet    = [this]() { scoreComponent.toggleTripletAtCursor(); };
+    techniqueToolbar.onToggleRest       = [this]() { scoreComponent.toggleRestAtCursor(); };
+    techniqueToolbar.onToggleTechnique  = [this](const juce::String& t) { scoreComponent.toggleTechniqueAtCursor(t); };
+    techniqueToolbar.onToggleDownstrum  = [this]() { scoreComponent.toggleDownstrumAtCursor(); };
+    techniqueToolbar.onToggleUpstrum    = [this]() { scoreComponent.toggleUpstrumAtCursor(); };
+    techniqueToolbar.onStrumDurationSelected = [this](int div) { scoreComponent.setStrumDurationAtCursor(div); };
+    techniqueToolbar.onOpenChordDialog  = [this]() { doOpenChordDialog(); };
+    techniqueToolbar.onDynamicSelected  = [this](Dynamic d) { scoreComponent.setDynamicAtCursor(d); };
+    techniqueToolbar.onInsertBeat       = [this]() { scoreComponent.insertBeatAfterCursor(); };
+    techniqueToolbar.onDeleteBeat       = [this]() { scoreComponent.deleteBeatAtCursor(); };
+    techniqueToolbar.onAppendMeasure    = [this]() {
+        int num = 4, den = 4;
+        if (!song.tracks.empty() && !song.tracks.front().measures.empty()) {
+            num = song.tracks.front().measures.back().timeSigNumerator;
+            den = song.tracks.front().measures.back().timeSigDenominator;
+        }
+        song.appendMeasure(num, den);
+        onSongEdited();
+        scoreComponent.refreshLayout();
+    };
+
+    // Wire TrackInspectorPanel
+    inspectorPanel.setSongAndTrack(&song, 0);
+    inspectorPanel.onTrackSelected = [this](int idx) {
+        auto cur = scoreComponent.getCursor();
+        cur.trackIndex = idx;
+        cur.stringIndex = 0;
+        scoreComponent.setCursor(cur);
+        scoreComponent.refreshLayout();
+        syncAllUiFromCursor();
+    };
+    inspectorPanel.onAddTrackRequested = [this](const juce::String& type) { addTrackByTemplate(type); };
+    inspectorPanel.onDeleteTrackRequested = [this](int idx) { deleteTrack(idx); };
+    inspectorPanel.onOpenTrackSettings = [this](int idx) { openTrackSettings(idx); };
+    inspectorPanel.onDuplicateTrackRequested = [this](int idx) { duplicateTrack(idx); };
+    inspectorPanel.onMoveTrackRequested = [this](int fromIdx, int toIdx) { moveTrack(fromIdx, toIdx); };
+    inspectorPanel.onMixerChanged = [this]() { audioEngine.updateMixerParams(song); };
+    inspectorPanel.onTrackSettingsChanged = [this]() {
+        audioEngine.updateTimeline(song);
+        scoreComponent.refreshLayout();
+        syncAllUiFromCursor();
+    };
+    inspectorPanel.onRequestLoadPlugin = [this](int trackIdx, bool isInst, int fxSlot) {
+        openPluginBrowser(trackIdx, isInst, fxSlot, true);
+    };
+    inspectorPanel.onOpenArticulationDialog = [this](int trackIdx) {
+        openArticulationMapper(trackIdx);
+    };
+
+    // Wire Fretboard & Drum Kit Map
+    fretboard.onFretClicked = [this](int stringIdx, int fret) {
+        auto cur = scoreComponent.getCursor();
+        cur.stringIndex = stringIdx;
+        scoreComponent.setCursor(cur);
+        scoreComponent.setFretAtCursor(fret, false);
+        scoreComponent.grabKeyboardFocus();
+    };
+    fretboard.onDrumPadClicked = [this](int preferredLane, int gmMidiNote) {
+        scoreComponent.toggleDrumHitAtCursor(preferredLane, gmMidiNote);
+        scoreComponent.grabKeyboardFocus();
+    };
+    fretboard.onFindScaleRequested = [this]() {
+        doFindScale(false, false);
+    };
+    fretboard.onScaleChanged = [this](int rootPc, int scaleIdx, bool enabled) {
+        if (enabled) {
+            const auto& lib = getScaleLibrary();
+            if (scaleIdx >= 0 && scaleIdx < static_cast<int>(lib.size())) {
+                const auto& sc = lib[static_cast<size_t>(scaleIdx)];
+                juce::String scName = i18n::isTurkish() ? juce::String::fromUTF8(sc.nameTr) : juce::String(sc.nameEn);
+                setStatusMessage(i18n::tr("Fretboard Scale: ", "Klavye Dizisi: ")
+                                 + juce::String(pitchClassNameSharp(rootPc)) + " " + scName);
+            }
+        } else {
+            setStatusMessage(i18n::tr("Fretboard scale overlay hidden.", "Klavye dizi gösterimi kapatıldı."));
+        }
+        scoreComponent.grabKeyboardFocus();
+    };
+
+    // Wire Welcome Screen (Start Page)
+    welcomeScreen.onNewBlankFile     = [this]() { doNewSong(); };
+    welcomeScreen.onOpenFileDialog   = [this]() { doOpenProject(); };
+    welcomeScreen.onOpenSpecificFile = [this](const juce::File& f) { openRecentFile(f); };
+    welcomeScreen.onOpenTemplateSong = [this](const Song& tpl) { openTemplateSong(tpl); };
+    welcomeScreen.onImportGuitarPro  = [this]() { doImportGuitarPro(); };
+    welcomeScreen.onImportMidi       = [this]() { doImportMidi(); };
+    welcomeScreen.onImportPdfImage   = [this]() { doImportPdfOrImage(); };
+    welcomeScreen.onRecentFilesCleared = [this]() { menuItemsChanged(); };
+
+    // Status bar
+    statusBar.setFont(juce::Font(13.5f));
+    statusBar.setColour(juce::Label::textColourId, theme::textSecondary);
+    statusBar.setColour(juce::Label::backgroundColourId, theme::bgPanel.darker(0.10f));
+
+    addAndMakeVisible(menuBar);
+    addAndMakeVisible(transportBar);
+    addAndMakeVisible(techniqueToolbar);
+    addAndMakeVisible(scoreViewport);
+    addAndMakeVisible(inspectorPanel);
+    addAndMakeVisible(fretboard);
+    addAndMakeVisible(statusBar);
+    addAndMakeVisible(welcomeScreen);
+
+    pushUndoSnapshot();
+    syncAllUiFromCursor();
+    discordPresence.applyConfig(AppSettings::instance().getDiscordConfig());
+    discordPresence.start();
+    pushDiscordPresenceUpdate(true);
+    juce::MessageManager::callAsync([this]() { updateWindowTitle(); });
+    startTimerHz(30);
+
+    setSize(1340, 840);
+}
+
+MainComponent::~MainComponent() {
+    stopTimer();
+    discordPresence.stop();
+    aiFillComp = nullptr;
+    aiFillWindow = nullptr;
+    audioEngine.shutdownAudio();
+    setLookAndFeel(nullptr);
+}
+
+void MainComponent::pushUndoSnapshot() {
+    undoStack.push_back(song.toJson());
+    if (undoStack.size() > 60)
+        undoStack.erase(undoStack.begin());
+    redoStack.clear();
+}
+
+void MainComponent::performUndo() {
+    if (undoStack.size() <= 1) return;
+    redoStack.push_back(song.toJson());
+    undoStack.pop_back();
+    Song restored;
+    if (Song::fromJson(undoStack.back(), restored)) {
+        song = std::move(restored);
+        audioEngine.syncTracksWithSong(song);
+        scoreComponent.setSong(&song);
+        inspectorPanel.setSongAndTrack(&song, scoreComponent.getCursor().trackIndex);
+        syncAllUiFromCursor();
+        if (aiFillComp) aiFillComp->refreshFromLiveSong(false);
+    }
+}
+
+void MainComponent::performRedo() {
+    if (redoStack.empty()) return;
+    undoStack.push_back(song.toJson());
+    Song restored;
+    if (Song::fromJson(redoStack.back(), restored)) {
+        redoStack.pop_back();
+        song = std::move(restored);
+        audioEngine.syncTracksWithSong(song);
+        scoreComponent.setSong(&song);
+        inspectorPanel.setSongAndTrack(&song, scoreComponent.getCursor().trackIndex);
+        syncAllUiFromCursor();
+        if (aiFillComp) aiFillComp->refreshFromLiveSong(false);
+    }
+}
+
+void MainComponent::onSongEdited() {
+    pushUndoSnapshot();
+    audioEngine.updateTimeline(song);
+    syncAllUiFromCursor();
+    if (aiFillComp)
+        aiFillComp->refreshFromLiveSong(false);
+}
+
+void MainComponent::syncAllUiFromCursor() {
+    auto cur = scoreComponent.getCursor();
+    if (cur.trackIndex < 0 || cur.trackIndex >= static_cast<int>(song.tracks.size())) return;
+    const auto& tr = song.tracks[static_cast<size_t>(cur.trackIndex)];
+    const Beat* beat = nullptr;
+    const Note* note = nullptr;
+
+    if (cur.measureIndex < static_cast<int>(tr.measures.size())) {
+        const auto& m = tr.measures[static_cast<size_t>(cur.measureIndex)];
+        transportBar.setTimeSignature(m.timeSigNumerator, m.timeSigDenominator);
+        if (cur.beatIndex < static_cast<int>(m.beats.size())) {
+            beat = &m.beats[static_cast<size_t>(cur.beatIndex)];
+            note = beat->findNoteOnString(cur.stringIndex);
+        }
+    }
+
+    techniqueToolbar.syncFromBeat(beat, note);
+    fretboard.setTrackAndBeat(&tr, beat, cur.stringIndex);
+
+    if (!audioEngine.isPlaying())
+        transportBar.setPositionDisplay(cur.measureIndex + 1, cur.beatIndex + 1, song.tempo);
+
+    juce::String vsti = audioEngine.getTrackInstrumentName(cur.trackIndex);
+    juce::String noteDesc;
+    if (tr.isPercussion) {
+        if (note) {
+            int outVel = tr.articulation.computeMidiVelocity(*note, false, true);
+            juce::String drumName;
+            if (const auto* dp = findDrumPieceByMidi(note->fret))
+                drumName = i18n::isTurkish() ? juce::String::fromUTF8(dp->nameTr) : juce::String(dp->nameEn);
+            else
+                drumName = i18n::tr("GM Drum #", "GM Davul #") + juce::String(note->fret);
+            noteDesc = juce::String(note->fret) + ": " + drumName
+                + " [Ch " + juce::String(tr.midiChannel) + " | Vel " + juce::String(outVel) + "]";
+        } else {
+            noteDesc = i18n::tr("Drum Lane ", "Davul Satırı ") + juce::String(cur.stringIndex + 1)
+                + " (" + juce::String(getDrumLaneLabel(cur.stringIndex)) + ") [" + i18n::tr("Empty", "Boş") + "]";
+        }
+    } else if (note) {
+        int outVel = tr.articulation.computeMidiVelocity(*note, false, tr.isPercussion);
+        int outCh = (!tr.isPercussion && tr.articulation.midiGuitarModePerString)
+            ? std::clamp(cur.stringIndex + 1, 1, 16) : tr.midiChannel;
+        juce::String artTag = note->isDead ? "Dead/Mute"
+            : (note->isPalmMute ? "Palm Mute"
+            : (note->harmonicType == HarmonicType::Pinch ? "Squeal/P.H."
+            : (note->harmonicType == HarmonicType::Natural ? "Harmonic" : "Sustain")));
+        juce::String strumTag = (beat && beat->downstroke) ? " | Downstrum"
+            : ((beat && beat->upstroke) ? " | Upstrum" : "");
+        noteDesc = i18n::tr("String ", "Tel ") + juce::String(cur.stringIndex + 1)
+            + i18n::tr(", Fret ", ", Perde ") + juce::String(note->fret)
+            + " (" + midiNoteToName(tr.getMidiNoteFor(cur.stringIndex, note->fret)) + ")"
+            + " [Ch " + juce::String(outCh) + " | Vel " + juce::String(outVel) + " -> " + artTag + strumTag + "]";
+    } else {
+        noteDesc = i18n::tr("String ", "Tel ") + juce::String(cur.stringIndex + 1)
+            + " [" + i18n::tr("Empty", "Boş") + "]";
+    }
+    setStatusMessage(tr.name + "  |  " + (vsti.isNotEmpty() ? ("VST: " + vsti) : i18n::tr("No VST", "VST Yok"))
+        + "  |  " + noteDesc);
+}
+
+void MainComponent::updateWindowTitle() {
+    if (auto* dw = findParentComponentOfClass<juce::DocumentWindow>()) {
+        if (welcomeMode) {
+            dw->setName("tab.io");
+            return;
+        }
+        juce::String title = song.title.trim().isNotEmpty() ? song.title.trim() : juce::String("Untitled Tab");
+        dw->setName("tab.io - " + title);
+    }
+}
+
+void MainComponent::applyLanguage() {
+    menuItemsChanged();
+    transportBar.applyLanguage();
+    techniqueToolbar.applyLanguage();
+    inspectorPanel.applyLanguage();
+    fretboard.applyLanguage();
+    welcomeScreen.applyLanguage();
+    scoreComponent.repaint();
+    syncAllUiFromCursor();
+
+    // If non-modal AI window is open, recreate it cleanly in the newly chosen language
+    if (aiFillWindow) {
+        aiFillComp = nullptr;
+        aiFillWindow = nullptr;
+        doOpenAiFillDialog();
+    }
+
+    setStatusMessage(i18n::tr("Language changed to English.", "Dil Türkçe olarak değiştirildi."));
+}
+
+void MainComponent::setStatusMessage(const juce::String& msg) {
+    statusBar.setText("  " + msg, juce::dontSendNotification);
+}
+
+void MainComponent::timerCallback() {
+    if (audioEngine.isExportSessionActive())
+        return;
+
+    transportBar.setMasterLevel(audioEngine.getMasterPeak());
+    inspectorPanel.updateMeters();
+
+    bool isPlaying = audioEngine.isPlaying();
+    transportBar.setPlaying(isPlaying);
+
+    if (isPlaying) {
+        int mIdx = 0, bIdx = 0;
+        double curQ = 0.0;
+        audioEngine.getPlayheadPosition(mIdx, bIdx, curQ);
+        scoreComponent.setPlayhead(mIdx, bIdx, true);
+        transportBar.setPositionDisplay(mIdx + 1, bIdx + 1, song.getMeasureTempo(mIdx));
+
+        // Update Fretboard live during playback
+        auto cur = scoreComponent.getCursor();
+        if (cur.trackIndex < static_cast<int>(song.tracks.size())) {
+            const auto& tr = song.tracks[static_cast<size_t>(cur.trackIndex)];
+            if (mIdx < static_cast<int>(tr.measures.size())) {
+                const auto& meas = tr.measures[static_cast<size_t>(mIdx)];
+                if (bIdx < static_cast<int>(meas.beats.size()))
+                    fretboard.setTrackAndBeat(&tr, &meas.beats[static_cast<size_t>(bIdx)], cur.stringIndex);
+            }
+        }
+
+        // Smooth auto-scroll when measure moves off screen
+        if (mIdx != lastAutoScrolledMeasure) {
+            lastAutoScrolledMeasure = mIdx;
+            auto mBounds = scoreComponent.getMeasureBounds(mIdx);
+            if (!mBounds.isEmpty()) {
+                int viewY = scoreViewport.getViewPositionY();
+                int viewH = scoreViewport.getViewHeight();
+                if (mBounds.getY() < viewY || mBounds.getBottom() > viewY + viewH)
+                    scoreViewport.setViewPosition(0, std::max(0, mBounds.getY() - 40));
+            }
+        }
+    } else {
+        scoreComponent.setPlayhead(0, 0, false);
+        lastAutoScrolledMeasure = -1;
+    }
+
+    pushDiscordPresenceUpdate(false);
+}
+
+void MainComponent::addTrackByTemplate(const juce::String& type) {
+    pushUndoSnapshot();
+    int n = static_cast<int>(song.tracks.size()) + 1;
+    Track t;
+    if (type == "dropd") t = Track::createDropDGuitar("Guitar Drop D " + juce::String(n));
+    else if (type == "guitar7") t = Track::createGuitar7String("7-String Guitar " + juce::String(n));
+    else if (type == "guitar8") t = Track::createGuitar8String("8-String Guitar " + juce::String(n));
+    else if (type == "bass4") t = Track::createBass4String("Bass Guitar " + juce::String(n));
+    else if (type == "bass5") t = Track::createBass5String("5-String Bass " + juce::String(n));
+    else if (type == "drums") t = Track::createDrums("Drums " + juce::String(n));
+    else t = Track::createGuitar6String("Electric Guitar " + juce::String(n));
+
+    if (!t.isPercussion) {
+        int ch = n;
+        if (ch == 10) ch = 11; // Keep Ch 10 reserved for GM drums
+        t.midiChannel = std::clamp(ch, 1, 16);
+    }
+
+    song.tracks.push_back(std::move(t));
+    song.ensureUniformMeasureCount();
+    audioEngine.syncTracksWithSong(song);
+
+    int newIdx = static_cast<int>(song.tracks.size()) - 1;
+    auto cur = scoreComponent.getCursor();
+    cur.trackIndex = newIdx;
+    cur.stringIndex = 0;
+    scoreComponent.setCursor(cur);
+    scoreComponent.refreshLayout();
+    inspectorPanel.setSongAndTrack(&song, newIdx);
+    syncAllUiFromCursor();
+    if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+}
+
+void MainComponent::duplicateTrack(int trackIdx) {
+    if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+    pushUndoSnapshot();
+
+    Track copy = song.tracks[static_cast<size_t>(trackIdx)];
+    copy.id = juce::Uuid().toString();
+    copy.name = copy.name + " (Copy)";
+    copy.instrumentPlugin.clear();
+    for (auto& fx : copy.fxPlugins) fx.clear();
+
+    song.tracks.insert(song.tracks.begin() + trackIdx + 1, std::move(copy));
+    song.ensureUniformMeasureCount();
+    audioEngine.syncTracksWithSong(song);
+    // Keep newly inserted chain aligned at trackIdx + 1
+    int lastIdx = static_cast<int>(song.tracks.size()) - 1;
+    if (trackIdx + 1 != lastIdx)
+        audioEngine.moveTrackChain(lastIdx, trackIdx + 1);
+    audioEngine.updateMixerParams(song);
+    audioEngine.updateTimeline(song);
+
+    int newIdx = trackIdx + 1;
+    auto cur = scoreComponent.getCursor();
+    cur.trackIndex = newIdx;
+    cur.stringIndex = 0;
+    scoreComponent.setCursor(cur);
+    scoreComponent.refreshLayout();
+    inspectorPanel.setSongAndTrack(&song, newIdx);
+    syncAllUiFromCursor();
+    if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+    setStatusMessage(i18n::tr("Track duplicated.", "Kanal çoğaltıldı."));
+}
+
+void MainComponent::moveTrack(int fromIdx, int toIdx) {
+    int n = static_cast<int>(song.tracks.size());
+    if (fromIdx < 0 || fromIdx >= n || toIdx < 0 || toIdx >= n || fromIdx == toIdx) return;
+
+    pushUndoSnapshot();
+    Track moved = std::move(song.tracks[static_cast<size_t>(fromIdx)]);
+    song.tracks.erase(song.tracks.begin() + fromIdx);
+    song.tracks.insert(song.tracks.begin() + toIdx, std::move(moved));
+
+    audioEngine.moveTrackChain(fromIdx, toIdx);
+    audioEngine.updateMixerParams(song);
+    audioEngine.updateTimeline(song);
+
+    auto cur = scoreComponent.getCursor();
+    cur.trackIndex = toIdx;
+    scoreComponent.setCursor(cur);
+    scoreComponent.refreshLayout();
+    inspectorPanel.setSongAndTrack(&song, toIdx);
+    syncAllUiFromCursor();
+    if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+}
+
+void MainComponent::deleteTrack(int trackIdx) {
+    if (song.tracks.size() <= 1) {
+        setStatusMessage(i18n::tr("Cannot delete the only track.", "Tek kalan kanal silinemez."));
+        return;
+    }
+    if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+
+    juce::String trackName = song.tracks[static_cast<size_t>(trackIdx)].name;
+    auto opts = juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::QuestionIcon)
+        .withTitle(i18n::tr("Delete Track", "Kanalı Sil"))
+        .withMessage(i18n::tr("Are you sure you want to delete track \"", "Şu kanalı silmek istediğinize emin misiniz: \"")
+                     + trackName + i18n::tr("\"? (You can undo with Ctrl+Z)", "\"? (Ctrl+Z ile geri alabilirsiniz)"))
+        .withButton(i18n::tr("Delete", "Sil"))
+        .withButton(i18n::tr("Cancel", "İptal"));
+
+    juce::AlertWindow::showAsync(opts, [this, trackIdx, trackName](int result) {
+        if (result != 1) return;
+        if (song.tracks.size() <= 1 || trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size()))
+            return;
+
+        audioEngine.stop();
+        pushUndoSnapshot();
+        song.tracks.erase(song.tracks.begin() + trackIdx);
+        audioEngine.removeTrackChain(trackIdx);
+        audioEngine.syncTracksWithSong(song);
+
+        int nextIdx = std::clamp(trackIdx, 0, static_cast<int>(song.tracks.size()) - 1);
+        auto cur = scoreComponent.getCursor();
+        cur.trackIndex = nextIdx;
+        cur.stringIndex = 0;
+        scoreComponent.setCursor(cur);
+        scoreComponent.refreshLayout();
+        inspectorPanel.setSongAndTrack(&song, nextIdx);
+        syncAllUiFromCursor();
+        if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+        setStatusMessage(i18n::tr("Track deleted: ", "Kanal silindi: ") + trackName);
+    });
+}
+
+void MainComponent::openTrackSettings(int trackIdx) {
+    if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = i18n::tr("Track Settings - ", "Kanal Ayarları - ")
+                     + song.tracks[static_cast<size_t>(trackIdx)].name;
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+
+    auto* comp = new TrackPropertiesDialogComponent(song.tracks[static_cast<size_t>(trackIdx)],
+        [this, trackIdx](const Track& updated) {
+            if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+            pushUndoSnapshot();
+            auto& dst = song.tracks[static_cast<size_t>(trackIdx)];
+            dst.name = updated.name;
+            dst.colour = updated.colour;
+            dst.isPercussion = updated.isPercussion;
+            dst.clef = updated.clef;
+            dst.stringTuning = updated.stringTuning;
+            dst.capo = updated.capo;
+            dst.fretCount = updated.fretCount;
+            dst.midiChannel = updated.midiChannel;
+            dst.articulation = updated.articulation;
+
+            // Clamp any notes that belonged to removed strings if string count decreased
+            int maxStr = std::max(1, dst.getStringCount());
+            for (auto& meas : dst.measures) {
+                for (auto& beat : meas.beats) {
+                    beat.notes.erase(std::remove_if(beat.notes.begin(), beat.notes.end(),
+                        [maxStr](const Note& n) { return n.stringIndex >= maxStr; }), beat.notes.end());
+                    if (beat.notes.empty()) beat.isRest = true;
+                }
+            }
+
+            audioEngine.updateTimeline(song);
+            auto cur = scoreComponent.getCursor();
+            cur.stringIndex = std::clamp(cur.stringIndex, 0, maxStr - 1);
+            scoreComponent.setCursor(cur);
+            scoreComponent.refreshLayout();
+            inspectorPanel.refreshDisplay();
+            syncAllUiFromCursor();
+            if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+            setStatusMessage(i18n::tr("Track settings updated: ", "Kanal ayarları güncellendi: ") + dst.name);
+        });
+
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
+void MainComponent::doOpenChordDialog() {
+    auto cur = scoreComponent.getCursor();
+    if (cur.trackIndex < 0 || cur.trackIndex >= static_cast<int>(song.tracks.size()))
+        return;
+
+    const auto& tr = song.tracks[static_cast<size_t>(cur.trackIndex)];
+    if (tr.isPercussion) {
+        setStatusMessage(i18n::tr("Chord Diagrams are available on Guitar / Bass tracks.",
+                                  "Akor diyagramları sadece Gitar / Bas kanallarında kullanılabilir."));
+        return;
+    }
+
+    const Beat* curBeat = nullptr;
+    if (cur.measureIndex >= 0 && cur.measureIndex < static_cast<int>(tr.measures.size())) {
+        const auto& m = tr.measures[static_cast<size_t>(cur.measureIndex)];
+        if (cur.beatIndex >= 0 && cur.beatIndex < static_cast<int>(m.beats.size()))
+            curBeat = &m.beats[static_cast<size_t>(cur.beatIndex)];
+    }
+
+    int trackIdx = cur.trackIndex;
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = i18n::tr("Chord Diagram & Library - ", "Akor Diyagramı ve Kütüphanesi - ") + tr.name;
+    opts.dialogBackgroundColour = theme::bgPanel;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+
+    auto* comp = new ChordDialogComponent(
+        tr,
+        curBeat,
+        [this](const ChordApplyPayload& payload) {
+            if (payload.clearOnly) {
+                scoreComponent.clearChordAtCursor();
+                setStatusMessage(i18n::tr("Chord removed.", "Akor kaldırıldı."));
+            } else {
+                scoreComponent.applyChordAtCursor(payload.chordName, payload.frets,
+                                                  payload.writeNotes, payload.showDiagram,
+                                                  payload.addDownstrum, payload.strumDuration);
+                setStatusMessage(i18n::tr("Chord applied: ", "Akor uygulandı: ") + payload.chordName);
+            }
+            scoreComponent.grabKeyboardFocus();
+        },
+        [this, trackIdx](const std::vector<int>& frets, int strumDiv) {
+            if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+            const auto& tRef = song.tracks[static_cast<size_t>(trackIdx)];
+            Beat preview;
+            preview.duration = Duration::Half;
+            preview.downstroke = true;
+            preview.strumDuration = std::clamp(strumDiv, 4, 128);
+            for (int s = 0; s < tRef.getStringCount() && s < static_cast<int>(frets.size()); ++s) {
+                if (frets[static_cast<size_t>(s)] >= 0)
+                    preview.setNote(s, std::clamp(frets[static_cast<size_t>(s)], 0, tRef.fretCount));
+            }
+            if (!preview.notes.empty()) {
+                if (audioEngine.hasTrackInstrument(trackIdx))
+                    audioEngine.auditionBeat(trackIdx, tRef, preview);
+                else
+                    setStatusMessage(i18n::tr("Load a VST instrument on the right panel to hear chord preview.",
+                                              "Akor önizlemesini duymak için sağ panelden bir VST enstrüman yükleyin."));
+            }
+        });
+
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
+void MainComponent::doFindScale(bool forceCurrentMeasureOnly, bool forceWholeTrack) {
+    auto cur = scoreComponent.getCursor();
+    if (cur.trackIndex < 0 || cur.trackIndex >= static_cast<int>(song.tracks.size()))
+        return;
+
+    const auto& tr = song.tracks[static_cast<size_t>(cur.trackIndex)];
+    if (tr.isPercussion) {
+        setStatusMessage(i18n::tr("Find Scale is available on Guitar / Bass tracks.",
+                                  "Dizi Bul (Find Scale) sadece Gitar / Bas kanallarında kullanılabilir."));
+        return;
+    }
+    if (tr.measures.empty()) return;
+
+    // Ensure fretboard is visible so user sees the detected scale immediately
+    if (!showFretboard) {
+        showFretboard = true;
+        resized();
+    }
+
+    int mStart = 0;
+    int mEnd = static_cast<int>(tr.measures.size()) - 1;
+    juce::String scopeLabel;
+
+    if (forceCurrentMeasureOnly) {
+        mStart = std::clamp(cur.measureIndex, 0, mEnd);
+        mEnd = mStart;
+        scopeLabel = i18n::tr("Measure ", "Ölçü ") + juce::String(mStart + 1);
+    } else if (!forceWholeTrack && scoreComponent.hasSelection()) {
+        scoreComponent.getSelectedMeasureRange(mStart, mEnd);
+        mStart = std::clamp(mStart, 0, static_cast<int>(tr.measures.size()) - 1);
+        mEnd   = std::clamp(mEnd, mStart, static_cast<int>(tr.measures.size()) - 1);
+        scopeLabel = (mStart == mEnd)
+            ? (i18n::tr("Selected Bar ", "Seçili Ölçü ") + juce::String(mStart + 1))
+            : (i18n::tr("Selected Bars ", "Seçili Ölçüler ") + juce::String(mStart + 1) + "-" + juce::String(mEnd + 1));
+    } else {
+        scopeLabel = i18n::tr("All Bars 1-", "Tüm Ölçüler 1-") + juce::String(mEnd + 1);
+    }
+
+    auto matches = findScalesInTrack(tr, mStart, mEnd, 10);
+    if (matches.empty()) {
+        setStatusMessage(i18n::tr("No notes found in ", "Notalar bulunamadı: ") + scopeLabel
+                         + i18n::tr(" — write some notes first to detect the scale.",
+                                    " — dizi tahmini için önce birkaç nota yazın."));
+        return;
+    }
+
+    const auto& lib = getScaleLibrary();
+    auto formatMatchText = [&](const ScaleMatch& sm) {
+        const auto& sc = lib[static_cast<size_t>(sm.scaleIndex)];
+        juce::String scName = i18n::isTurkish() ? juce::String::fromUTF8(sc.nameTr) : juce::String(sc.nameEn);
+        return juce::String(pitchClassNameSharp(sm.rootPc)) + " " + scName
+             + "  (" + juce::String(static_cast<int>(std::round(sm.matchPercent))) + "%  -  "
+             + juce::String(sm.inScaleNotes) + "/" + juce::String(sm.totalNotes) + ")";
+    };
+
+    // Auto-apply top #1 match immediately onto the fretboard
+    const auto& best = matches.front();
+    juce::String bestSummary = i18n::tr("Detected [", "Tahmin [") + scopeLabel + "]: " + formatMatchText(best);
+    fretboard.setScaleSelection(best.rootPc, best.scaleIndex, true, bestSummary);
+    setStatusMessage(bestSummary);
+
+    // Show Guitar Pro-style ranked popup list so user can pick any top match or switch scope
+    juce::PopupMenu menu;
+    menu.addSectionHeader(i18n::tr("Find Scale Results — ", "Dizi Tahmin Sonuçları — ") + scopeLabel);
+    for (int i = 0; i < static_cast<int>(matches.size()); ++i) {
+        juce::String prefix = (i == 0) ? "1. " : (juce::String(i + 1) + ". ");
+        menu.addItem(100 + i, prefix + formatMatchText(matches[static_cast<size_t>(i)]), true, i == 0);
+    }
+
+    menu.addSeparator();
+    menu.addItem(201, i18n::tr("Analyze Current Measure Only (Bar ", "Sadece Mevcut Ölçüyü Analiz Et (Ölçü ")
+                      + juce::String(cur.measureIndex + 1) + ")");
+    menu.addItem(202, i18n::tr("Analyze Entire Track (Bars 1-", "Tüm Kanalı Analiz Et (Ölçü 1-")
+                      + juce::String(static_cast<int>(tr.measures.size())) + ")");
+
+    auto opts = juce::PopupMenu::Options();
+    if (auto* btn = fretboard.getFindScaleButtonComponent())
+        opts = opts.withTargetComponent(btn);
+
+    menu.showMenuAsync(opts, [this, matches, scopeLabel](int res) {
+        if (res >= 100 && res < 100 + static_cast<int>(matches.size())) {
+            const auto& chosen = matches[static_cast<size_t>(res - 100)];
+            const auto& libRef = getScaleLibrary();
+            const auto& sc = libRef[static_cast<size_t>(chosen.scaleIndex)];
+            juce::String scName = i18n::isTurkish() ? juce::String::fromUTF8(sc.nameTr) : juce::String(sc.nameEn);
+            juce::String txt = i18n::tr("Scale [", "Dizi [") + scopeLabel + "]: "
+                + juce::String(pitchClassNameSharp(chosen.rootPc)) + " " + scName
+                + " (" + juce::String(static_cast<int>(std::round(chosen.matchPercent))) + "%)";
+            fretboard.setScaleSelection(chosen.rootPc, chosen.scaleIndex, true, txt);
+            setStatusMessage(txt);
+            scoreComponent.grabKeyboardFocus();
+        } else if (res == 201) {
+            doFindScale(true, false);
+        } else if (res == 202) {
+            doFindScale(false, true);
+        }
+    });
+}
+
+void MainComponent::openPluginBrowser(int targetTrackIdx, bool isInstrument, int fxSlot, bool pickerMode) {
+    auto filter = pickerMode
+        ? (isInstrument ? PluginManagerComponent::FilterMode::Instruments : PluginManagerComponent::FilterMode::Effects)
+        : PluginManagerComponent::FilterMode::All;
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = pickerMode
+        ? (isInstrument
+            ? i18n::tr("Load VSTi / VST3 Instrument (Real-Time)", "VSTi / VST3 Enstrüman Yükle (Gerçek Zamanlı)")
+            : (i18n::tr("Load VST / VST3 FX into Slot ", "VST / VST3 Efekt Yükle — Slot ") + juce::String(fxSlot + 1)))
+        : i18n::tr("VST2 & VST3 Plugin Scanner & Manager", "VST2 & VST3 Eklenti Tarayıcı ve Yönetici");
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = true;
+
+    auto* comp = new PluginManagerComponent(audioEngine.getVstManager(), filter, pickerMode,
+        [this, targetTrackIdx, isInstrument, fxSlot](const juce::PluginDescription& desc) {
+            juce::String err;
+            bool ok = false;
+            if (isInstrument)
+                ok = audioEngine.loadTrackInstrument(targetTrackIdx, desc, err);
+            else
+                ok = audioEngine.loadTrackFx(targetTrackIdx, fxSlot, desc, err);
+
+            if (ok) {
+                inspectorPanel.refreshDisplay();
+                syncAllUiFromCursor();
+                setStatusMessage(i18n::tr("VST loaded: ", "VST yüklendi: ") + desc.name);
+                // Automatically open the VST3 GUI so user can choose their guitar preset!
+                if (isInstrument)
+                    audioEngine.openTrackInstrumentEditor(targetTrackIdx);
+                else
+                    audioEngine.openTrackFxEditor(targetTrackIdx, fxSlot);
+            } else {
+                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                    i18n::tr("VST Load Error", "VST Yükleme Hatası"), err);
+            }
+        });
+
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
+
+void MainComponent::openArticulationMapper(int trackIdx) {
+    if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = i18n::tr("Articulation & Keyswitch Mapper - ", "Artikülasyon & Keyswitch Eşleyici - ")
+                     + song.tracks[static_cast<size_t>(trackIdx)].name;
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+
+    auto* comp = new ArticulationDialogComponent(song.tracks[static_cast<size_t>(trackIdx)].articulation,
+        [this, trackIdx](const ArticulationMap& updated) {
+            if (trackIdx >= 0 && trackIdx < static_cast<int>(song.tracks.size())) {
+                song.tracks[static_cast<size_t>(trackIdx)].articulation = updated;
+                audioEngine.updateTimeline(song);
+                inspectorPanel.refreshDisplay();
+            }
+        });
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
+
+void MainComponent::openAudioSettings() {
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = "Audio Device Settings (WASAPI / DirectSound / ASIO)";
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+    opts.content.setOwned(new AudioSettingsComponent(audioEngine.getDeviceManager()));
+    opts.launchAsync();
+}
+
+void MainComponent::toggleDiscordPresence() {
+    auto cfg = AppSettings::instance().getDiscordConfig();
+    cfg.enabled = !cfg.enabled;
+    cfg.applicationId = DiscordRpcConfig::kBuiltInAppId;
+    AppSettings::instance().setDiscordConfig(cfg);
+    discordPresence.applyConfig(cfg);
+    pushDiscordPresenceUpdate(true);
+    menuItemsChanged();
+    setStatusMessage(cfg.enabled
+        ? i18n::tr("Discord Rich Presence enabled.", "Discord Rich Presence açıldı.")
+        : i18n::tr("Discord Rich Presence disabled.", "Discord Rich Presence kapatıldı."));
+}
+
+void MainComponent::pushDiscordPresenceUpdate(bool forceImmediate) {
+    DiscordActivitySnapshot snap;
+    snap.onWelcomeScreen = welcomeMode;
+    snap.isPlaying = (!welcomeMode && audioEngine.isPlaying());
+    snap.songTitle = song.title;
+    snap.tempoBpm = song.tempo;
+    snap.totalBars = std::max(1, song.getMeasureCount());
+
+    auto cur = scoreComponent.getCursor();
+    if (snap.isPlaying) {
+        int mIdx = 0, bIdx = 0;
+        double curQ = 0.0;
+        audioEngine.getPlayheadPosition(mIdx, bIdx, curQ);
+        snap.currentBar = mIdx + 1;
+    } else {
+        snap.currentBar = cur.measureIndex + 1;
+    }
+
+    if (cur.trackIndex >= 0 && cur.trackIndex < static_cast<int>(song.tracks.size())) {
+        const auto& tr = song.tracks[static_cast<size_t>(cur.trackIndex)];
+        snap.trackName = tr.name;
+        snap.isDrums = tr.isPercussion;
+        snap.vstName = audioEngine.getTrackInstrumentName(cur.trackIndex);
+    }
+
+    discordPresence.updateActivity(snap, forceImmediate);
+}
+
+void MainComponent::showWelcomeScreen() {
+    audioEngine.stop();
+    transportBar.setPlaying(false);
+    welcomeMode = true;
+    welcomeScreen.refreshLists();
+    resized();
+    updateWindowTitle();
+    pushDiscordPresenceUpdate(true);
+}
+
+void MainComponent::exitWelcomeMode() {
+    if (!welcomeMode) return;
+    welcomeMode = false;
+    resized();
+    updateWindowTitle();
+    pushDiscordPresenceUpdate(true);
+    scoreComponent.grabKeyboardFocus();
+}
+
+void MainComponent::openTemplateSong(Song templateSong) {
+    audioEngine.stop();
+    song = std::move(templateSong);
+    currentProjectFile = juce::File();
+
+    audioEngine.syncTracksWithSong(song);
+    scoreComponent.setSong(&song);
+    scoreComponent.setCursor({ 0, 0, 0, 0 });
+    transportBar.setTempoValue(song.tempo);
+    inspectorPanel.setSongAndTrack(&song, 0);
+    undoStack.clear();
+    pushUndoSnapshot();
+    syncAllUiFromCursor();
+    exitWelcomeMode();
+    updateWindowTitle();
+}
+
+void MainComponent::doNewSong() {
+    audioEngine.stop();
+    song = Song();
+    song.title = "Untitled Tab";
+    song.artist = "";
+    song.tempo = 120.0;
+    song.tracks.push_back(Track::createGuitar6String("Electric Guitar"));
+    for (int i = 0; i < 4; ++i)
+        song.appendMeasure(4, 4);
+    currentProjectFile = juce::File();
+
+    audioEngine.syncTracksWithSong(song);
+    scoreComponent.setSong(&song);
+    scoreComponent.setCursor({ 0, 0, 0, 0 });
+    transportBar.setTempoValue(song.tempo);
+    inspectorPanel.setSongAndTrack(&song, 0);
+    undoStack.clear();
+    pushUndoSnapshot();
+    syncAllUiFromCursor();
+    exitWelcomeMode();
+    updateWindowTitle();
+}
+
+void MainComponent::openProjectFile(const juce::File& f) {
+    if (!f.existsAsFile()) return;
+    Song loaded;
+    if (Song::loadFromFile(f, loaded)) {
+        audioEngine.stop();
+        song = std::move(loaded);
+        auto fileStem = f.getFileNameWithoutExtension().trim();
+        if (fileStem.isNotEmpty())
+            song.title = fileStem;
+        if (song.artist == "Notate.io")
+            song.artist.clear();
+        currentProjectFile = f;
+        AppSettings::instance().addRecentFile(f);
+        menuItemsChanged();
+        audioEngine.restorePluginsFromSong(song);
+        scoreComponent.setSong(&song);
+        scoreComponent.setCursor({ 0, 0, 0, 0 });
+        transportBar.setTempoValue(song.tempo);
+        inspectorPanel.setSongAndTrack(&song, 0);
+        undoStack.clear();
+        pushUndoSnapshot();
+        syncAllUiFromCursor();
+        exitWelcomeMode();
+        updateWindowTitle();
+        if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+        setStatusMessage(i18n::tr("Project loaded: ", "Proje yüklendi: ") + f.getFileName());
+    } else {
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            i18n::tr("Open Error", "Açma Hatası"),
+            i18n::tr("Could not read project file.", "Dosya okunamadı."));
+    }
+}
+
+void MainComponent::doOpenProject() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        i18n::tr("Open tab.io Project", "tab.io Projesi Aç"), juce::File(), "*.tabio;*.notate");
+    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f.existsAsFile())
+                openProjectFile(f);
+        });
+}
+
+void MainComponent::openRecentFile(const juce::File& f) {
+    if (!f.existsAsFile()) {
+        AppSettings::instance().removeRecentFile(f);
+        menuItemsChanged();
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            i18n::tr("File Not Found", "Dosya Bulunamadı"),
+            i18n::tr("This file no longer exists on disk and was removed from Recent Files:\n",
+                     "Bu dosya artık diskte bulunamadı ve Son Açılanlar listesinden kaldırıldı:\n") + f.getFullPathName());
+        return;
+    }
+
+    auto ext = f.getFileExtension().toLowerCase();
+    if (ext == ".tabio" || ext == ".notate") {
+        openProjectFile(f);
+    } else if (ext == ".gp3" || ext == ".gp4" || ext == ".gp5" || ext == ".gp" || ext == ".gpx") {
+        importGuitarProFile(f);
+    } else if (ext == ".mid" || ext == ".midi") {
+        importMidiFile(f);
+    } else {
+        openProjectFile(f);
+    }
+}
+
+void MainComponent::doSaveProject(bool saveAs) {
+    audioEngine.capturePluginStatesIntoSong(song);
+    if (!saveAs && currentProjectFile != juce::File()) {
+        auto fileStem = currentProjectFile.getFileNameWithoutExtension().trim();
+        if (fileStem.isNotEmpty())
+            song.title = fileStem;
+        if (song.saveToFile(currentProjectFile)) {
+            AppSettings::instance().addRecentFile(currentProjectFile);
+            menuItemsChanged();
+            scoreComponent.repaint();
+            updateWindowTitle();
+            setStatusMessage(i18n::tr("Saved: ", "Kaydedildi: ") + currentProjectFile.getFileName());
+        }
+        return;
+    }
+    auto suggestedName = juce::File::createLegalFileName(
+        song.title.trim().isNotEmpty() ? song.title.trim() : juce::String("Untitled Tab"));
+    fileChooser = std::make_unique<juce::FileChooser>(
+        i18n::tr("Save tab.io Project", "tab.io Projesini Kaydet"),
+        currentProjectFile != juce::File()
+            ? currentProjectFile
+            : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(suggestedName + ".tabio"),
+        "*.tabio;*.notate");
+    fileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f == juce::File()) return;
+            if (!f.hasFileExtension(".tabio") && !f.hasFileExtension(".notate"))
+                f = f.withFileExtension(".tabio");
+            auto fileStem = f.getFileNameWithoutExtension().trim();
+            if (fileStem.isNotEmpty())
+                song.title = fileStem;
+            audioEngine.capturePluginStatesIntoSong(song);
+            if (song.saveToFile(f)) {
+                currentProjectFile = f;
+                AppSettings::instance().addRecentFile(f);
+                menuItemsChanged();
+                scoreComponent.repaint();
+                updateWindowTitle();
+                setStatusMessage(i18n::tr("Saved: ", "Kaydedildi: ") + f.getFileName() + " (" + song.title + ")");
+            }
+        });
+}
+
+void MainComponent::importGuitarProFile(const juce::File& f) {
+    if (!f.existsAsFile()) return;
+    Song imported;
+    juce::String err;
+    if (GuitarProImporter::importFile(f, imported, err)) {
+        audioEngine.stop();
+        song = std::move(imported);
+        if (song.title.trim().isEmpty())
+            song.title = f.getFileNameWithoutExtension();
+        currentProjectFile = juce::File();
+        AppSettings::instance().addRecentFile(f);
+        menuItemsChanged();
+        audioEngine.syncTracksWithSong(song);
+        scoreComponent.setSong(&song);
+        scoreComponent.setCursor({ 0, 0, 0, 0 });
+        transportBar.setTempoValue(song.tempo);
+        inspectorPanel.setSongAndTrack(&song, 0);
+        undoStack.clear();
+        pushUndoSnapshot();
+        syncAllUiFromCursor();
+        exitWelcomeMode();
+        updateWindowTitle();
+        if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+        setStatusMessage(i18n::tr("Guitar Pro imported: ", "Guitar Pro dosyası içe aktarıldı: ") + f.getFileName());
+    } else {
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            i18n::tr("Guitar Pro Import Error", "Guitar Pro İçe Aktarma Hatası"), err);
+    }
+}
+
+void MainComponent::doImportGuitarPro() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        i18n::tr("Import Guitar Pro File", "Guitar Pro Dosyası İçe Aktar"), juce::File(), "*.gp3;*.gp4;*.gp5;*.gp;*.gpx");
+    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f.existsAsFile())
+                importGuitarProFile(f);
+        });
+}
+
+void MainComponent::importMidiFile(const juce::File& f) {
+    if (!f.existsAsFile()) return;
+    Song imported;
+    juce::String err;
+    if (MidiExporter::importMidiToSong(f, imported, err)) {
+        audioEngine.stop();
+        song = std::move(imported);
+        if (song.title.trim().isEmpty())
+            song.title = f.getFileNameWithoutExtension();
+        currentProjectFile = juce::File();
+        AppSettings::instance().addRecentFile(f);
+        menuItemsChanged();
+        audioEngine.syncTracksWithSong(song);
+        scoreComponent.setSong(&song);
+        scoreComponent.setCursor({ 0, 0, 0, 0 });
+        transportBar.setTempoValue(song.tempo);
+        inspectorPanel.setSongAndTrack(&song, 0);
+        undoStack.clear();
+        pushUndoSnapshot();
+        syncAllUiFromCursor();
+        exitWelcomeMode();
+        updateWindowTitle();
+        if (aiFillComp) aiFillComp->refreshFromLiveSong(true);
+        setStatusMessage(i18n::tr("MIDI imported: ", "MIDI içe aktarıldı: ") + f.getFileName());
+    } else {
+        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            i18n::tr("MIDI Import Error", "MIDI Hatası"), err);
+    }
+}
+
+void MainComponent::doImportMidi() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        i18n::tr("Import MIDI File", "MIDI Dosyası İçe Aktar"), juce::File(), "*.mid;*.midi");
+    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f.existsAsFile())
+                importMidiFile(f);
+        });
+}
+
+void MainComponent::doImportPdfOrImage() {
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = "Import Guitar Tab from PDF or Image (Offline OTR & AI Vision)";
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = true;
+
+    auto* comp = new PdfImageImportDialogComponent([this](const Song& imported, bool asNewTrack) {
+        audioEngine.stop();
+        if (asNewTrack && !imported.tracks.empty()) {
+            Track tr = imported.tracks.front();
+            tr.id = juce::Uuid().toString();
+            tr.midiChannel = std::clamp(static_cast<int>(song.tracks.size()) + 1, 1, 16);
+            song.tracks.push_back(std::move(tr));
+            song.ensureUniformMeasureCount();
+            audioEngine.syncTracksWithSong(song);
+            int newIdx = static_cast<int>(song.tracks.size()) - 1;
+            scoreComponent.setSong(&song);
+            scoreComponent.setCursor({ newIdx, 0, 0, 0 });
+            inspectorPanel.setSongAndTrack(&song, newIdx);
+            pushUndoSnapshot();
+            syncAllUiFromCursor();
+            exitWelcomeMode();
+            setStatusMessage(i18n::tr("PDF/Image added as new track (", "PDF/Görsel yeni kanal olarak eklendi (")
+                + juce::String(song.getMeasureCount()) + i18n::tr(" measures).", " ölçü)."));
+        } else {
+            song = imported;
+            currentProjectFile = juce::File();
+            audioEngine.syncTracksWithSong(song);
+            scoreComponent.setSong(&song);
+            scoreComponent.setCursor({ 0, 0, 0, 0 });
+            transportBar.setTempoValue(song.tempo);
+            inspectorPanel.setSongAndTrack(&song, 0);
+            undoStack.clear();
+            pushUndoSnapshot();
+            syncAllUiFromCursor();
+            exitWelcomeMode();
+            updateWindowTitle();
+            setStatusMessage(i18n::tr("PDF/Image tab imported: ", "PDF/Görsel tab içe aktarıldı: ")
+                + song.title + " (" + juce::String(song.getMeasureCount()) + i18n::tr(" measures).", " ölçü)."));
+        }
+    });
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
+
+void MainComponent::doOpenAiFillDialog() {
+    if (song.tracks.empty()) return;
+
+    // If the non-modal AI window is already open, refresh its context & bring to front!
+    if (aiFillWindow && aiFillComp) {
+        aiFillComp->refreshFromLiveSong(true);
+        aiFillWindow->setVisible(true);
+        aiFillWindow->toFront(true);
+        return;
+    }
+
+    class NonModalAiWindow : public juce::DocumentWindow {
+    public:
+        NonModalAiWindow(const juce::String& title, std::function<void()> onCloseCb)
+            : DocumentWindow(title, theme::bgDarkest, DocumentWindow::closeButton | DocumentWindow::minimiseButton),
+              onClose(std::move(onCloseCb)) {
+            setUsingNativeTitleBar(true);
+            setResizable(true, false);
+            setResizeLimits(560, 520, 1100, 960);
+        }
+        void closeButtonPressed() override {
+            if (onClose) onClose();
+        }
+    private:
+        std::function<void()> onClose;
+    };
+
+    auto closeFn = [this]() {
+        juce::MessageManager::callAsync([this]() {
+            aiFillComp = nullptr;
+            aiFillWindow = nullptr;
+        });
+    };
+
+    AiFillDialogComponent::HostBridge bridge;
+    bridge.getLiveSong = [this]() -> const Song& { return song; };
+    bridge.getActiveTrackIndex = [this]() { return scoreComponent.getCursor().trackIndex; };
+    bridge.getSelectionRange = [this](int& outS, int& outE, bool& outHasSel) {
+        auto cur = scoreComponent.getCursor();
+        outHasSel = scoreComponent.hasSelection();
+        if (outHasSel) {
+            scoreComponent.getSelectedMeasureRange(outS, outE);
+        } else {
+            outS = cur.measureIndex;
+            outE = cur.measureIndex;
+        }
+    };
+    bridge.captureScoreSnapshot = [this]() {
+        if (scoreComponent.getWidth() > 0 && scoreComponent.getHeight() > 0) {
+            auto snapBounds = scoreComponent.getLocalBounds().withHeight(std::min(scoreComponent.getHeight(), 1600));
+            return scoreComponent.createComponentSnapshot(snapBounds, false, 1.0f);
+        }
+        return juce::Image();
+    };
+    bridge.applyMeasures = [this](int targetTrackIdx,
+                                  int appendNewMeasuresCount,
+                                  const std::vector<std::pair<int, Measure>>& filledMeasures,
+                                  const juce::String& summaryText) {
+        audioEngine.stop();
+        transportBar.setPlaying(false);
+        scoreComponent.setPlayhead(0, 0, false);
+
+        if (targetTrackIdx < 0 || targetTrackIdx >= static_cast<int>(song.tracks.size()))
+            return;
+
+        if (appendNewMeasuresCount > 0) {
+            int num = 4, den = 4;
+            if (!song.tracks[static_cast<size_t>(targetTrackIdx)].measures.empty()) {
+                num = song.tracks[static_cast<size_t>(targetTrackIdx)].measures.back().timeSigNumerator;
+                den = song.tracks[static_cast<size_t>(targetTrackIdx)].measures.back().timeSigDenominator;
+            }
+            for (int i = 0; i < appendNewMeasuresCount; ++i)
+                song.appendMeasure(num, den);
+        }
+
+        auto& tr = song.tracks[static_cast<size_t>(targetTrackIdx)];
+        for (const auto& [mIdx, meas] : filledMeasures) {
+            if (mIdx >= 0 && mIdx < static_cast<int>(tr.measures.size()))
+                tr.measures[static_cast<size_t>(mIdx)] = meas;
+        }
+
+        scoreComponent.clearSelection();
+        scoreComponent.setCursor(scoreComponent.getCursor());
+        onSongEdited();
+        scoreComponent.refreshLayout();
+        setStatusMessage(summaryText + i18n::tr(" (Press Space to play, Ctrl+Z to undo)",
+                                                " (Dinlemek için Space, geri almak için Ctrl+Z)"));
+    };
+    bridge.playFromMeasure = [this](int startMeasure) {
+        int clampedM = std::clamp(startMeasure, 0, std::max(0, song.getMeasureCount() - 1));
+        audioEngine.stop();
+        audioEngine.setPlayheadPosition(clampedM, 0);
+        audioEngine.play();
+        transportBar.setPlaying(audioEngine.isPlaying());
+    };
+    bridge.stopPlayback = [this]() {
+        audioEngine.stop();
+        transportBar.setPlaying(false);
+        scoreComponent.setPlayhead(0, 0, false);
+    };
+    bridge.isPlaying = [this]() { return audioEngine.isPlaying(); };
+    bridge.undoLastEdit = [this]() { performUndo(); };
+    bridge.closeWindow = closeFn;
+
+    auto win = std::make_unique<NonModalAiWindow>(
+        i18n::tr("Fill with AI - Smart Note Composer", "AI ile Doldur - Akıllı Nota Tamamlayıcı"), closeFn);
+    auto* comp = new AiFillDialogComponent(std::move(bridge));
+    aiFillComp = comp;
+    win->setContentOwned(comp, true);
+    win->centreWithSize(win->getWidth(), win->getHeight());
+    win->setVisible(true);
+    win->toFront(true);
+    aiFillWindow = std::move(win);
+}
+
+void MainComponent::doExportWav() {
+    audioEngine.stop();
+    transportBar.setPlaying(false);
+    scoreComponent.setPlayhead(0, 0, false);
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = i18n::tr("Export Audio (WAV) - VST Render", "Ses Dışa Aktar (WAV) - VST Render");
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+
+    auto* comp = new WavExportDialogComponent(
+        audioEngine,
+        song,
+        [this](const juce::File& file, const WavExportResult& res) {
+            setStatusMessage(i18n::tr("WAV exported: ", "WAV dışa aktarıldı: ") + file.getFileName() +
+                             " (" + juce::String(res.renderedSeconds, 1) + i18n::tr(" sec)", " sn)"));
+        });
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
+
+void MainComponent::doExportMidi() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        i18n::tr("Export Standard MIDI File", "Standart MIDI Dosyası Dışa Aktar"),
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(song.title + ".mid"), "*.mid");
+    fileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this](const juce::FileChooser& fc) {
+            auto f = fc.getResult();
+            if (f == juce::File()) return;
+            if (!f.hasFileExtension(".mid")) f = f.withFileExtension(".mid");
+            if (MidiExporter::exportSongToMidi(song, f))
+                setStatusMessage(i18n::tr("MIDI exported: ", "MIDI dışa aktarıldı: ") + f.getFileName());
+        });
+}
+
+juce::StringArray MainComponent::getMenuBarNames() {
+    return {
+        i18n::tr("File", "Dosya"),
+        i18n::tr("Edit", "Düzenle"),
+        i18n::tr("Track", "Kanal"),
+        i18n::tr("View", "Görünüm"),
+        i18n::tr("Settings", "Ayarlar")
+    };
+}
+
+juce::PopupMenu MainComponent::getMenuForIndex(int idx, const juce::String&) {
+    juce::PopupMenu m;
+    if (idx == 0) {
+        m.addItem(CmdShowWelcome, i18n::tr("Welcome Screen (Home)", "Giriş Ekranı (Ana Sayfa)"), true, welcomeMode);
+        m.addSeparator();
+        m.addItem(CmdNew, i18n::tr("New Tab\tCtrl+N", "Yeni Tab\tCtrl+N"));
+        m.addItem(CmdOpen, i18n::tr("Open Project (.tabio)...\tCtrl+O", "Proje Aç (.tabio)...\tCtrl+O"));
+
+        // Open Recent submenu
+        juce::PopupMenu recentMenu;
+        const auto& recents = AppSettings::instance().getRecentFiles();
+        if (recents.isEmpty()) {
+            recentMenu.addItem(CmdClearRecent, i18n::tr("(No recent files)", "(Son açılan dosya yok)"), false);
+        } else {
+            for (int i = 0; i < recents.size() && i < 12; ++i) {
+                juce::File f(recents[i]);
+                juce::String label = juce::String(i + 1) + ". " + f.getFileName()
+                    + "   [" + f.getParentDirectory().getFileName() + "]";
+                recentMenu.addItem(CmdOpenRecentBase + i, label);
+            }
+            recentMenu.addSeparator();
+            recentMenu.addItem(CmdClearRecent, i18n::tr("Clear Recent Files", "Son Açılanları Temizle"));
+        }
+        m.addSubMenu(i18n::tr("Open Recent", "Son Açılanlar"), recentMenu);
+
+        m.addItem(CmdSave, i18n::tr("Save\tCtrl+S", "Kaydet\tCtrl+S"));
+        m.addItem(CmdSaveAs, i18n::tr("Save As...\tCtrl+Shift+S", "Farklı Kaydet...\tCtrl+Shift+S"));
+        m.addSeparator();
+        m.addItem(CmdImportGp, i18n::tr("Import Guitar Pro (.gp3/.gp4/.gp5/.gp)...", "Guitar Pro İçe Aktar (.gp3/.gp4/.gp5/.gp)..."));
+        m.addItem(CmdImportMidi, i18n::tr("Import MIDI (.mid)...", "MIDI İçe Aktar (.mid)..."));
+        m.addItem(CmdImportPdfImg, i18n::tr("Import PDF / Image Tab (.pdf/.png/.jpg)...", "PDF / Görsel Tab İçe Aktar (.pdf/.png/.jpg)..."));
+        m.addSeparator();
+        m.addItem(CmdExportWav, i18n::tr("Export Audio (WAV from VST)...\tCtrl+E", "Ses Dışa Aktar (VST -> WAV)...\tCtrl+E"));
+        m.addItem(CmdExportMidi, i18n::tr("Export MIDI (.mid)...", "MIDI Dışa Aktar (.mid)..."));
+        m.addSeparator();
+        m.addItem(CmdQuit, i18n::tr("Quit", "Çıkış"));
+    } else if (idx == 1) {
+        m.addItem(CmdUndo, i18n::tr("Undo\tCtrl+Z", "Geri Al\tCtrl+Z"));
+        m.addItem(CmdRedo, i18n::tr("Redo\tCtrl+Y", "Yinele\tCtrl+Y"));
+        m.addSeparator();
+        m.addItem(CmdCut, i18n::tr("Cut\tCtrl+X", "Kes\tCtrl+X"));
+        m.addItem(CmdCopy, i18n::tr("Copy\tCtrl+C", "Kopyala\tCtrl+C"));
+        m.addItem(CmdCopyAllTracks, i18n::tr("Copy All Tracks\tCtrl+Shift+C", "Tüm Kanalları Kopyala\tCtrl+Shift+C"));
+        m.addItem(CmdPaste, i18n::tr("Paste\tCtrl+V", "Yapıştır\tCtrl+V"), scoreComponent.hasClipboard());
+        m.addItem(CmdSelectAll, i18n::tr("Select All\tCtrl+A", "Tümünü Seç\tCtrl+A"));
+        m.addItem(CmdRepeatBeat, i18n::tr("Repeat Beat (Copy to Next)\tC", "Vuruşu Tekrarla (Sonrakine Kopyala)\tC"));
+        m.addItem(CmdChordDialog, i18n::tr("Insert / Edit Chord Diagram...\tA", "Akor Ekle / Düzenle...\tA"));
+        m.addSeparator();
+        m.addItem(CmdAiFill, i18n::tr("Fill with AI...\tCtrl+Shift+G", "AI ile Doldur...\tCtrl+Shift+G"));
+        m.addSeparator();
+        m.addItem(CmdShiftStringUp, i18n::tr("Move Note to Higher String (Same Pitch)\tAlt+Up", "Notayı Üst Tele Taşı (Aynı Ses)\tAlt+Yukarı"));
+        m.addItem(CmdShiftStringDown, i18n::tr("Move Note to Lower String (Same Pitch)\tAlt+Down", "Notayı Alt Tele Taşı (Aynı Ses)\tAlt+Aşağı"));
+        m.addItem(CmdTransposeUp, i18n::tr("Transpose +1 Semitone\tShift+Up", "Transpoze +1 Yarım Ton\tShift+Yukarı"));
+        m.addItem(CmdTransposeDown, i18n::tr("Transpose -1 Semitone\tShift+Down", "Transpoze -1 Yarım Ton\tShift+Aşağı"));
+        m.addSeparator();
+        m.addItem(CmdInsertBeat, i18n::tr("Insert Beat\tInsert", "Vuruş Ekle\tInsert"));
+        m.addItem(CmdDeleteBeat, i18n::tr("Delete Beat\tCtrl+Backspace", "Vuruşu Sil\tCtrl+Backspace"));
+        m.addItem(CmdInsertMeasure, i18n::tr("Insert Measure Before Cursor\tCtrl+Insert", "İmlecin Önüne Ölçü Ekle\tCtrl+Insert"));
+        m.addItem(CmdAppendMeasure, i18n::tr("Append Measure at End", "Sona Ölçü Ekle"));
+        m.addItem(CmdDeleteMeasure, i18n::tr("Delete Current Measure\tCtrl+Shift+X", "Mevcut Ölçüyü Tamamen Sil\tCtrl+Shift+X"));
+    } else if (idx == 2) {
+        m.addItem(CmdAddGuitar6, i18n::tr("Add 6-String Guitar (Standard E)", "6 Telli Gitar Ekle (Standard E)"));
+        m.addItem(CmdAddDropD, i18n::tr("Add 6-String Guitar (Drop D)", "6 Telli Gitar Ekle (Drop D)"));
+        m.addItem(CmdAddGuitar7, i18n::tr("Add 7-String Guitar (Standard B)", "7 Telli Gitar Ekle (Standard B)"));
+        m.addItem(CmdAddGuitar8, i18n::tr("Add 8-String Guitar (Standard F#)", "8 Telli Gitar Ekle (Standard F#)"));
+        m.addSeparator();
+        m.addItem(CmdAddBass4, i18n::tr("Add 4-String Bass", "4 Telli Bas Gitar Ekle"));
+        m.addItem(CmdAddBass5, i18n::tr("Add 5-String Bass", "5 Telli Bas Gitar Ekle"));
+        m.addSeparator();
+        m.addItem(CmdAddDrums, i18n::tr("Add Drums / Percussion (GM Ch 10)", "Davul / Perküsyon Ekle (GM Ch 10)"));
+        m.addSeparator();
+        m.addItem(CmdTrackSettings, i18n::tr("Track Settings (Tuning, Capo, Strings, Type)...", "Kanal Ayarları (Akort, Kapo, Tel, Tür)..."));
+        m.addItem(CmdDuplicateTrack, i18n::tr("Duplicate Active Track", "Aktif Kanalı Çoğalt"));
+        m.addItem(CmdDeleteTrack, i18n::tr("Delete Active Track...", "Aktif Kanalı Sil..."), song.tracks.size() > 1);
+        m.addSeparator();
+        {
+            juce::PopupMenu scaleMenu;
+            scaleMenu.addItem(CmdToggleScaleOverlay,
+                              i18n::tr("Show Scale Overlay on Fretboard", "Klavyede Dizi Gösterimini Aç/Kapat"),
+                              true, fretboard.isScaleEnabled());
+            scaleMenu.addSeparator();
+
+            juce::PopupMenu keySub;
+            for (int pc = 0; pc < 12; ++pc)
+                keySub.addItem(CmdScaleKeyBase + pc, pitchClassKeyDisplay(pc), true,
+                               fretboard.isScaleEnabled() && fretboard.getScaleRootPc() == pc);
+            scaleMenu.addSubMenu(i18n::tr("Key (Root Note)", "Kök Ton (Key)"), keySub);
+
+            juce::PopupMenu typeSub;
+            const auto& lib = getScaleLibrary();
+            for (int i = 0; i < static_cast<int>(lib.size()); ++i) {
+                if (i == 6 || i == 11 || i == 19)
+                    typeSub.addSeparator();
+                juce::String lbl = i18n::isTurkish()
+                    ? juce::String::fromUTF8(lib[static_cast<size_t>(i)].nameTr)
+                    : juce::String(lib[static_cast<size_t>(i)].nameEn);
+                typeSub.addItem(CmdScaleTypeBase + i, lbl, true,
+                                fretboard.isScaleEnabled() && fretboard.getScaleIndex() == i);
+            }
+            scaleMenu.addSubMenu(i18n::tr("Scale Type", "Dizi (Scale) Türü"), typeSub);
+
+            scaleMenu.addSeparator();
+            scaleMenu.addItem(CmdFindScale, i18n::tr("Find Scale from Notes...\tCtrl+Shift+K", "Notalardan Dizi Tahmin Et (Find Scale)...\tCtrl+Shift+K"));
+            m.addSubMenu(i18n::tr("Scale on Fretboard", "Klavyede Dizi (Scale)"), scaleMenu);
+        }
+        m.addItem(CmdFindScale, i18n::tr("Find Scale on Fretboard...\tCtrl+Shift+K", "Klavyede Dizi Tahmin Et (Find Scale)...\tCtrl+Shift+K"));
+        m.addItem(CmdArticulation, i18n::tr("Track Articulation & Keyswitches...", "Kanal Artikülasyon & Keyswitch..."));
+    } else if (idx == 3) {
+        m.addItem(CmdToggleNotation, i18n::tr("Show Standard Notation + Tab", "Standart Porte + Tab Göster"), true, scoreComponent.getShowStandardNotation());
+        m.addItem(CmdToggleFretboard, i18n::tr("Show Interactive Fretboard", "Gitar Klavyesini (Fretboard) Göster"), true, showFretboard);
+        m.addItem(CmdToggleInspector, i18n::tr("Show Track Mixer & VST Rack", "Kanal Mikseri & VST Panelini Göster"), true, showInspector);
+    } else if (idx == 4) {
+        juce::PopupMenu langMenu;
+        langMenu.addItem(CmdLangEnglish, "English (Default)", true, !i18n::isTurkish());
+        langMenu.addItem(CmdLangTurkish, juce::String::fromUTF8("Türkçe"), true, i18n::isTurkish());
+        m.addSubMenu(i18n::tr("Language", "Dil (Language)"), langMenu);
+        m.addSeparator();
+        m.addItem(CmdToggleDiscordRpc, i18n::tr("Discord Rich Presence", "Discord Rich Presence"),
+                  true, AppSettings::instance().getDiscordConfig().enabled);
+        m.addSeparator();
+        m.addItem(CmdPluginManager, i18n::tr("VST / VST3 Plugin Scanner & Manager...", "VST / VST3 Eklenti Tarayıcı ve Yöneticisi..."));
+        m.addItem(CmdAudioSettings, i18n::tr("Audio Device Settings (WASAPI / ASIO)...", "Ses Aygıtı Ayarları (WASAPI / ASIO)..."));
+        m.addSeparator();
+        m.addItem(CmdPanic, i18n::tr("MIDI Panic (All Notes Off)\tEsc", "MIDI Panic (Tüm Notaları Sustur)\tEsc"));
+    }
+    return m;
+}
+
+void MainComponent::menuItemSelected(int id, int) {
+    if (id >= CmdOpenRecentBase && id < CmdOpenRecentBase + 20) {
+        int idx = id - CmdOpenRecentBase;
+        const auto& recents = AppSettings::instance().getRecentFiles();
+        if (idx >= 0 && idx < recents.size())
+            openRecentFile(juce::File(recents[idx]));
+        return;
+    }
+    if (id == CmdClearRecent) {
+        AppSettings::instance().clearRecentFiles();
+        menuItemsChanged();
+        setStatusMessage(i18n::tr("Recent files list cleared.", "Son açılan dosyalar listesi temizlendi."));
+        return;
+    }
+    if (id >= CmdScaleKeyBase && id < CmdScaleKeyBase + 12) {
+        int pc = id - CmdScaleKeyBase;
+        if (!showFretboard) { showFretboard = true; resized(); }
+        fretboard.setScaleSelection(pc, fretboard.getScaleIndex(), true);
+        if (fretboard.onScaleChanged)
+            fretboard.onScaleChanged(pc, fretboard.getScaleIndex(), true);
+        return;
+    }
+    if (id >= CmdScaleTypeBase && id < CmdScaleTypeBase + static_cast<int>(getScaleLibrary().size())) {
+        int scIdx = id - CmdScaleTypeBase;
+        if (!showFretboard) { showFretboard = true; resized(); }
+        fretboard.setScaleSelection(fretboard.getScaleRootPc(), scIdx, true);
+        if (fretboard.onScaleChanged)
+            fretboard.onScaleChanged(fretboard.getScaleRootPc(), scIdx, true);
+        return;
+    }
+
+    switch (id) {
+        case CmdShowWelcome: showWelcomeScreen(); break;
+        case CmdNew: doNewSong(); break;
+        case CmdOpen: doOpenProject(); break;
+        case CmdSave: doSaveProject(false); break;
+        case CmdSaveAs: doSaveProject(true); break;
+        case CmdImportGp: doImportGuitarPro(); break;
+        case CmdImportMidi: doImportMidi(); break;
+        case CmdImportPdfImg: doImportPdfOrImage(); break;
+        case CmdExportWav: doExportWav(); break;
+        case CmdExportMidi: doExportMidi(); break;
+        case CmdQuit: juce::JUCEApplication::getInstance()->systemRequestedQuit(); break;
+        case CmdUndo: performUndo(); break;
+        case CmdRedo: performRedo(); break;
+        case CmdCut: scoreComponent.cutSelection(); break;
+        case CmdCopy: scoreComponent.copySelection(); break;
+        case CmdCopyAllTracks: scoreComponent.copySelectionAllTracks(); break;
+        case CmdPaste: scoreComponent.pasteAtCursor(); break;
+        case CmdSelectAll: scoreComponent.selectAll(); break;
+        case CmdRepeatBeat: scoreComponent.duplicateCurrentBeat(); break;
+        case CmdChordDialog: doOpenChordDialog(); break;
+        case CmdAiFill: doOpenAiFillDialog(); break;
+        case CmdShiftStringUp: scoreComponent.shiftNoteString(-1); break;
+        case CmdShiftStringDown: scoreComponent.shiftNoteString(+1); break;
+        case CmdTransposeUp: scoreComponent.transposeSelection(+1); break;
+        case CmdTransposeDown: scoreComponent.transposeSelection(-1); break;
+        case CmdInsertBeat: scoreComponent.insertBeatAfterCursor(); break;
+        case CmdDeleteBeat: scoreComponent.deleteBeatAtCursor(); break;
+        case CmdInsertMeasure: {
+            int mIdx = scoreComponent.getCursor().measureIndex;
+            int num = 4, den = 4;
+            if (!song.tracks.empty() && mIdx >= 0 && mIdx < static_cast<int>(song.tracks.front().measures.size())) {
+                num = song.tracks.front().measures[static_cast<size_t>(mIdx)].timeSigNumerator;
+                den = song.tracks.front().measures[static_cast<size_t>(mIdx)].timeSigDenominator;
+            }
+            song.insertMeasureAt(mIdx, num, den);
+            onSongEdited();
+            scoreComponent.refreshLayout();
+            break;
+        }
+        case CmdAppendMeasure: {
+            int num = 4, den = 4;
+            if (!song.tracks.empty() && !song.tracks.front().measures.empty()) {
+                num = song.tracks.front().measures.back().timeSigNumerator;
+                den = song.tracks.front().measures.back().timeSigDenominator;
+            }
+            song.appendMeasure(num, den);
+            onSongEdited();
+            scoreComponent.refreshLayout();
+            break;
+        }
+        case CmdDeleteMeasure:
+            scoreComponent.deleteCurrentMeasure();
+            break;
+        case CmdAddGuitar6: addTrackByTemplate("guitar6"); break;
+        case CmdAddDropD: addTrackByTemplate("dropd"); break;
+        case CmdAddGuitar7: addTrackByTemplate("guitar7"); break;
+        case CmdAddGuitar8: addTrackByTemplate("guitar8"); break;
+        case CmdAddBass4: addTrackByTemplate("bass4"); break;
+        case CmdAddBass5: addTrackByTemplate("bass5"); break;
+        case CmdAddDrums: addTrackByTemplate("drums"); break;
+        case CmdTrackSettings: openTrackSettings(scoreComponent.getCursor().trackIndex); break;
+        case CmdDuplicateTrack: duplicateTrack(scoreComponent.getCursor().trackIndex); break;
+        case CmdDeleteTrack: deleteTrack(scoreComponent.getCursor().trackIndex); break;
+        case CmdFindScale: doFindScale(false, false); break;
+        case CmdToggleScaleOverlay: {
+            bool nextOn = !fretboard.isScaleEnabled();
+            if (nextOn && !showFretboard) { showFretboard = true; resized(); }
+            fretboard.setScaleSelection(fretboard.getScaleRootPc(), fretboard.getScaleIndex(), nextOn);
+            if (fretboard.onScaleChanged)
+                fretboard.onScaleChanged(fretboard.getScaleRootPc(), fretboard.getScaleIndex(), nextOn);
+            break;
+        }
+        case CmdArticulation: openArticulationMapper(scoreComponent.getCursor().trackIndex); break;
+        case CmdToggleNotation: scoreComponent.setShowStandardNotation(!scoreComponent.getShowStandardNotation()); break;
+        case CmdToggleFretboard: showFretboard = !showFretboard; resized(); break;
+        case CmdToggleInspector: showInspector = !showInspector; resized(); break;
+        case CmdLangEnglish:
+            i18n::setLanguage(AppLanguage::English);
+            applyLanguage();
+            break;
+        case CmdLangTurkish:
+            i18n::setLanguage(AppLanguage::Turkish);
+            applyLanguage();
+            break;
+        case CmdAudioSettings: openAudioSettings(); break;
+        case CmdToggleDiscordRpc: toggleDiscordPresence(); break;
+        case CmdPluginManager: openPluginBrowser(scoreComponent.getCursor().trackIndex, true, -1, false); break;
+        case CmdPanic: audioEngine.panicAllNotesOff(); break;
+        default: break;
+    }
+}
+
+bool MainComponent::keyPressed(const juce::KeyPress& key) {
+    if (welcomeMode) {
+        if (key.getModifiers().isCommandDown() && !key.getModifiers().isAltDown()) {
+            int code = key.getKeyCode();
+            if (code == 'N' || code == 'n') { doNewSong(); return true; }
+            if (code == 'O' || code == 'o') { doOpenProject(); return true; }
+        }
+        return false;
+    }
+
+    if (key.getKeyCode() == juce::KeyPress::escapeKey) {
+        if (scoreComponent.hasSelection()) {
+            scoreComponent.clearSelection();
+            return true;
+        }
+        audioEngine.panicAllNotesOff();
+        return true;
+    }
+    if (key.getModifiers().isCommandDown() && !key.getModifiers().isAltDown()) {
+        int code = key.getKeyCode();
+        bool shift = key.getModifiers().isShiftDown();
+        if (code == 'Z' || code == 'z') { if (shift) performRedo(); else performUndo(); return true; }
+        if (code == 'Y' || code == 'y') { performRedo(); return true; }
+        if (code == 'S' || code == 's') { doSaveProject(shift); return true; }
+        if (code == 'E' || code == 'e') { doExportWav(); return true; }
+        if (shift && (code == 'G' || code == 'g')) { doOpenAiFillDialog(); return true; }
+        if (shift && (code == 'K' || code == 'k')) { doFindScale(false, false); return true; }
+        if (code == 'O' || code == 'o') { doOpenProject(); return true; }
+        if (code == 'N' || code == 'n') { doNewSong(); return true; }
+        if (code == 'A' || code == 'a') { scoreComponent.selectAll(); return true; }
+        if (code == 'C' || code == 'c') {
+            if (shift) scoreComponent.copySelectionAllTracks();
+            else scoreComponent.copySelection();
+            return true;
+        }
+        if (code == 'X' || code == 'x') {
+            if (shift) scoreComponent.deleteCurrentMeasure();
+            else scoreComponent.cutSelection();
+            return true;
+        }
+        if (code == 'V' || code == 'v') { scoreComponent.pasteAtCursor(); return true; }
+    }
+    return scoreComponent.keyPressed(key);
+}
+
+void MainComponent::paint(juce::Graphics& g) {
+    g.fillAll(theme::bgDarkest);
+}
+
+void MainComponent::resized() {
+    auto r = getLocalBounds();
+    menuBar.setBounds(r.removeFromTop(28));
+
+    if (welcomeMode) {
+        transportBar.setVisible(false);
+        techniqueToolbar.setVisible(false);
+        scoreViewport.setVisible(false);
+        inspectorPanel.setVisible(false);
+        fretboard.setVisible(false);
+        statusBar.setVisible(false);
+        welcomeScreen.setVisible(true);
+        welcomeScreen.setBounds(r);
+        return;
+    }
+
+    welcomeScreen.setVisible(false);
+    transportBar.setVisible(true);
+    techniqueToolbar.setVisible(true);
+    scoreViewport.setVisible(true);
+    statusBar.setVisible(true);
+
+    transportBar.setBounds(r.removeFromTop(48));
+    techniqueToolbar.setBounds(r.removeFromTop(42));
+    statusBar.setBounds(r.removeFromBottom(26));
+
+    if (showFretboard) {
+        fretboard.setVisible(true);
+        fretboard.setBounds(r.removeFromBottom(198));
+    } else {
+        fretboard.setVisible(false);
+    }
+
+    if (showInspector) {
+        inspectorPanel.setVisible(true);
+        inspectorPanel.setBounds(r.removeFromRight(322));
+    } else {
+        inspectorPanel.setVisible(false);
+    }
+
+    scoreViewport.setBounds(r);
+    scoreComponent.refreshLayout();
+}
+
+} // namespace notate

@@ -1,0 +1,32 @@
+# Build directories & artifacts
+build/
+out/
+dist/
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.zip
+
+# IDE & Editor files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+CMakeUserPresets.json
+
+# Large third-party SDKs (fetched automatically by CMake or installed locally)
+third_party/JUCE/
+third_party/FST/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
