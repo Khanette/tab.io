@@ -344,7 +344,9 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                             : baseCh;
 
                         double strumOffset = (noteCount > 1 && !track.isPercussion) ? (nOrder * perStringStepQ) : 0.0;
-                        double noteStartQ = beatQ + strumOffset;
+                        double measBpm = std::clamp(song.getMeasureTempo(mIdx), 20.0, 360.0);
+                        double humanTimingQ = static_cast<double>(note.humanizeTimingMs) * (measBpm / 60000.0);
+                        double noteStartQ = std::clamp(beatQ + strumOffset + humanTimingQ, 0.0, std::max(0.0, tl->totalQuarters - 0.02));
 
                         int midiNote = track.getMidiNoteFor(note.stringIndex, note.fret);
                         if (!track.isPercussion)
@@ -384,6 +386,8 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                             gate = 1.65;
                             beatHasLetRing = true;
                         }
+                        if (std::abs(note.humanizeDurationScale - 1.0f) > 0.005f)
+                            gate = std::clamp(gate * static_cast<double>(note.humanizeDurationScale), 0.12, 1.85);
 
                         // Accumulate tied notes on the same string across beat AND measure boundaries
                         double totalLenQ = beatLenQ;

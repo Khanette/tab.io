@@ -1016,6 +1016,15 @@ void TabScoreComponent::drawSystem(juce::Graphics& g, const SystemRow& sys, cons
             g.drawText(getDrumLaneLabel(s), static_cast<int>(innerLeft + 3), static_cast<int>(sy - 6.0f * zoom),
                        static_cast<int>(26 * zoom), static_cast<int>(12 * zoom), juce::Justification::centred);
         }
+    } else if (track.isOud) {
+        g.setColour(juce::Colour(0xff92400e));
+        g.setFont(juce::Font(12.0f * zoom, juce::Font::bold));
+        const char* oudLetters[3] = { "O", "U", "D" };
+        for (int i = 0; i < 3; ++i) {
+            float ly = sys.tabTopY + (tabH * (0.15f + 0.35f * i)) - 7.0f * zoom;
+            g.drawText(oudLetters[i], static_cast<int>(innerLeft + 7), static_cast<int>(ly),
+                       static_cast<int>(18 * zoom), static_cast<int>(15 * zoom), juce::Justification::centred);
+        }
     } else {
         g.setColour(theme::sheetInk);
         g.setFont(juce::Font(13.0f * zoom, juce::Font::bold));
@@ -1751,15 +1760,33 @@ void TabScoreComponent::pasteAtCursor() {
         return;
     }
 
+    // Resolve paste anchor from the START of the active selection (never the trailing drag cursor!)
+    BeatAddress selStart { cursor.measureIndex, cursor.beatIndex };
+    BeatAddress selEnd = selStart;
+    bool hasRangeSelection = false;
+    int selMeasureSpan = 1;
+    if (selectionActive) {
+        getNormalizedSelection(selStart, selEnd);
+        hasRangeSelection = (selStart != selEnd);
+        selMeasureSpan = std::max(1, selEnd.measureIndex - selStart.measureIndex + 1);
+    }
+
     // Multi-track paste (when copied with Ctrl+Shift+C)
     if (clipboardAllTracks && !allTracksClipboard.empty()) {
-        int baseMeasure = std::clamp(cursor.measureIndex, 0, std::max(0, song->getMeasureCount() - 1));
+        int baseMeasure = std::clamp(selStart.measureIndex, 0, std::max(0, song->getMeasureCount() - 1));
         int numSlices = static_cast<int>(allTracksClipboard.front().slices.size());
         if (numSlices <= 0) return;
 
-        // Ensure song has enough measures across all tracks
-        while (baseMeasure + numSlices > song->getMeasureCount()) {
-            const auto& refSlice = allTracksClipboard.front().slices[static_cast<size_t>(std::min(numSlices - 1, std::max(0, song->getMeasureCount() - baseMeasure)))];
+        // If the user explicitly selected a multi-measure range smaller than the clipboard,
+        // keep paste strictly inside the selected measures without appending extra measures.
+        int slicesToPaste = numSlices;
+        if (hasRangeSelection && selMeasureSpan >= 2 && selMeasureSpan < slicesToPaste)
+            slicesToPaste = selMeasureSpan;
+
+        // Only append measures if pasting past the end of the song (never append when selected measures already exist!)
+        while (baseMeasure + slicesToPaste > song->getMeasureCount()) {
+            int refIdx = std::min(slicesToPaste - 1, std::max(0, song->getMeasureCount() - baseMeasure));
+            const auto& refSlice = allTracksClipboard.front().slices[static_cast<size_t>(refIdx)];
             song->appendMeasure(std::max(1, refSlice.sourceTimeSigNum), std::max(1, refSlice.sourceTimeSigDen));
         }
 
@@ -1783,16 +1810,17 @@ void TabScoreComponent::pasteAtCursor() {
             const int maxFret = dstTr.isPercussion ? 127 : dstTr.fretCount;
             const int numStr = std::max(1, dstTr.getStringCount());
 
-            for (size_t si = 0; si < bundle.slices.size(); ++si) {
-                int targetM = baseMeasure + static_cast<int>(si);
+            int bundleCount = std::min(slicesToPaste, static_cast<int>(bundle.slices.size()));
+            for (int si = 0; si < bundleCount; ++si) {
+                int targetM = baseMeasure + si;
                 if (targetM >= static_cast<int>(dstTr.measures.size())) break;
 
                 auto& meas = dstTr.measures[static_cast<size_t>(targetM)];
                 if (meas.beats.empty()) meas.normalizeToCapacity();
 
                 std::vector<Beat> sanitized;
-                sanitized.reserve(bundle.slices[si].beats.size());
-                for (Beat pasted : bundle.slices[si].beats) {
+                sanitized.reserve(bundle.slices[static_cast<size_t>(si)].beats.size());
+                for (Beat pasted : bundle.slices[static_cast<size_t>(si)].beats) {
                     pasted.notes.erase(std::remove_if(pasted.notes.begin(), pasted.notes.end(),
                         [numStr](const Note& n) { return n.stringIndex < 0 || n.stringIndex >= numStr; }),
                         pasted.notes.end());
@@ -1810,7 +1838,7 @@ void TabScoreComponent::pasteAtCursor() {
             tracksPasted++;
         }
 
-        int endM = std::min(baseMeasure + numSlices - 1, std::max(0, static_cast<int>(getActiveTrack()->measures.size()) - 1));
+        int endM = std::min(baseMeasure + slicesToPaste - 1, std::max(0, static_cast<int>(getActiveTrack()->measures.size()) - 1));
         int lastBeatInEnd = std::max(0, static_cast<int>(getActiveTrack()->measures[static_cast<size_t>(endM)].beats.size()) - 1);
         cursor.measureIndex = endM;
         cursor.beatIndex = lastBeatInEnd;
@@ -1823,24 +1851,30 @@ void TabScoreComponent::pasteAtCursor() {
         if (onCursorMoved) onCursorMoved(cursor);
         if (onStatusHint) {
             onStatusHint(i18n::tr("Pasted across ALL tracks: ", "TÜM kanallara yapıştırıldı: ")
-                + juce::String(numSlices) + i18n::tr(" measure(s) -> ", " ölçü -> ")
+                + juce::String(slicesToPaste) + i18n::tr(" measure(s) -> ", " ölçü -> ")
                 + juce::String(tracksPasted) + i18n::tr(" track(s).", " kanal."));
         }
         refreshLayout();
         return;
     }
 
-    int baseMeasure = std::clamp(cursor.measureIndex, 0, std::max(0, static_cast<int>(tr->measures.size()) - 1));
-    int firstStartBeat = clipboardSlices.front().isFullMeasure ? 0 : std::max(0, cursor.beatIndex);
+    int baseMeasure = std::clamp(selStart.measureIndex, 0, std::max(0, static_cast<int>(tr->measures.size()) - 1));
+    int firstStartBeat = clipboardSlices.front().isFullMeasure ? 0 : std::max(0, selStart.beatIndex);
     BeatAddress startAddr { baseMeasure, firstStartBeat };
     BeatAddress lastAddr = startAddr;
+
+    // If user selected a multi-measure target area that is smaller than the copied measure count,
+    // paste strictly into the selected measures without spilling or appending new measures.
+    int slicesToPaste = static_cast<int>(clipboardSlices.size());
+    if (hasRangeSelection && selMeasureSpan >= 2 && selMeasureSpan < slicesToPaste)
+        slicesToPaste = selMeasureSpan;
 
     int totalPlaced = 0;
     bool anyClipped = false;
 
-    for (size_t si = 0; si < clipboardSlices.size(); ++si) {
-        const auto& slice = clipboardSlices[si];
-        int targetM = baseMeasure + static_cast<int>(si);
+    for (int si = 0; si < slicesToPaste; ++si) {
+        const auto& slice = clipboardSlices[static_cast<size_t>(si)];
+        int targetM = baseMeasure + si;
 
         while (targetM >= static_cast<int>(tr->measures.size())) {
             int num = slice.sourceTimeSigNum > 0 ? slice.sourceTimeSigNum
@@ -1871,7 +1905,7 @@ void TabScoreComponent::pasteAtCursor() {
         }
 
         // Full measures ALWAYS start cleanly at beat 0; subsequent slices of a multi-measure copy also start at beat 0!
-        int targetBeat = (si == 0 && !slice.isFullMeasure) ? std::max(0, cursor.beatIndex) : 0;
+        int targetBeat = (si == 0 && !slice.isFullMeasure) ? std::max(0, selStart.beatIndex) : 0;
         int lastPlacedB = targetBeat;
         bool clipped = false;
         int placed = overwriteSpanInMeasure(meas, targetBeat, sanitized, lastPlacedB, clipped);
@@ -1904,7 +1938,7 @@ void TabScoreComponent::pasteAtCursor() {
                 + i18n::tr(" beat(s) (fitted to measure boundary).", " vuruş (ölçü sınırına göre sığdırıldı, sonraki ölçüye taşırılmadı)."));
         else
             onStatusHint(i18n::tr("Pasted: ", "Yapıştırıldı: ") + juce::String(totalPlaced)
-                + i18n::tr(" beat(s) across ", " vuruş (") + juce::String(clipboardSlices.size())
+                + i18n::tr(" beat(s) across ", " vuruş (") + juce::String(slicesToPaste)
                 + i18n::tr(" measure(s).", " ölçü)."));
     }
     refreshLayout();
@@ -1957,43 +1991,61 @@ void TabScoreComponent::duplicateCurrentBeat() {
     if (!tr || !curBeat || !song) return;
 
     Beat copy = *curBeat;
-    auto& meas = tr->measures[static_cast<size_t>(cursor.measureIndex)];
-    bool placedInCurrent = false;
+    const double copyLenQ = copy.getQuarterLength();
+    const int srcNum = tr->measures[static_cast<size_t>(cursor.measureIndex)].timeSigNumerator;
+    const int srcDen = tr->measures[static_cast<size_t>(cursor.measureIndex)].timeSigDenominator;
+    auto isEmptyBeat = [](const Beat& b) { return b.isRest || b.notes.empty(); };
 
-    if (cursor.beatIndex + 1 < static_cast<int>(meas.beats.size())) {
-        // Check if copy fits strictly inside the remaining capacity starting at cursor.beatIndex + 1
+    bool placed = false;
+
+    // Search forward from the beat after cursor for the next EMPTY (rest) span
+    // wide enough to hold `copy` without ever overwriting an existing note!
+    for (int m = cursor.measureIndex; m < static_cast<int>(tr->measures.size()) && !placed; ++m) {
+        auto& dstMeas = tr->measures[static_cast<size_t>(m)];
+        if (dstMeas.beats.empty())
+            dstMeas.normalizeToCapacity();
+
+        int startB = (m == cursor.measureIndex) ? (cursor.beatIndex + 1) : 0;
         double prefixQ = 0.0;
-        for (int i = 0; i <= cursor.beatIndex; ++i)
-            prefixQ += meas.beats[static_cast<size_t>(i)].getQuarterLength();
-        double remQ = meas.getCapacityInQuarters() - prefixQ;
+        for (int i = 0; i < startB && i < static_cast<int>(dstMeas.beats.size()); ++i)
+            prefixQ += dstMeas.beats[static_cast<size_t>(i)].getQuarterLength();
 
-        if (copy.getQuarterLength() <= remQ + kCapEps) {
-            int lastB = cursor.beatIndex + 1;
-            bool clipped = false;
-            std::vector<Beat> one { copy };
-            if (overwriteSpanInMeasure(meas, cursor.beatIndex + 1, one, lastB, clipped) > 0) {
-                cursor.beatIndex = lastB;
-                placedInCurrent = true;
+        const double measCapQ = dstMeas.getCapacityInQuarters();
+        for (int b = startB; b < static_cast<int>(dstMeas.beats.size()); ++b) {
+            const double bLen = dstMeas.beats[static_cast<size_t>(b)].getQuarterLength();
+            if (isEmptyBeat(dstMeas.beats[static_cast<size_t>(b)])) {
+                double emptySpanQ = 0.0;
+                for (int k = b; k < static_cast<int>(dstMeas.beats.size()) && isEmptyBeat(dstMeas.beats[static_cast<size_t>(k)]); ++k)
+                    emptySpanQ += dstMeas.beats[static_cast<size_t>(k)].getQuarterLength();
+
+                double remCapQ = measCapQ - prefixQ;
+                if (copyLenQ <= emptySpanQ + kCapEps && copyLenQ <= remCapQ + kCapEps) {
+                    int lastB = b;
+                    bool clipped = false;
+                    std::vector<Beat> one { copy };
+                    if (overwriteSpanInMeasure(dstMeas, b, one, lastB, clipped) > 0) {
+                        cursor.measureIndex = m;
+                        cursor.beatIndex = lastB;
+                        placed = true;
+                        break;
+                    }
+                }
             }
+            prefixQ += bLen;
         }
     }
 
-    if (!placedInCurrent) {
-        if (cursor.measureIndex + 1 < static_cast<int>(tr->measures.size())) {
-            cursor.measureIndex++;
-            cursor.beatIndex = 0;
-        } else {
-            song->appendMeasure(meas.timeSigNumerator, meas.timeSigDenominator);
-            tr = getActiveTrack();
-            cursor.measureIndex++;
-            cursor.beatIndex = 0;
-        }
-
-        auto& dstMeas = tr->measures[static_cast<size_t>(cursor.measureIndex)];
+    // If no empty slot exists after the cursor in existing measures, append a fresh measure at the end
+    if (!placed) {
+        song->appendMeasure(srcNum, srcDen);
+        tr = getActiveTrack();
+        int newM = std::max(0, static_cast<int>(tr->measures.size()) - 1);
+        auto& dstMeas = tr->measures[static_cast<size_t>(newM)];
         int lastB = 0;
         bool clipped = false;
         std::vector<Beat> one { copy };
         overwriteSpanInMeasure(dstMeas, 0, one, lastB, clipped);
+        cursor.measureIndex = newM;
         cursor.beatIndex = lastB;
     }
 
@@ -2043,33 +2095,132 @@ void TabScoreComponent::shiftNoteString(int deltaString) {
 
 void TabScoreComponent::transposeSelection(int semitones) {
     auto* tr = getActiveTrack();
-    if (!tr || tr->isPercussion) return;
+    if (!tr || tr->isPercussion || semitones == 0) return;
 
-    bool changed = false;
-    if (selectionActive) {
-        forEachSelectedBeat([&](Measure&, Beat& b, int, int) {
-            for (auto& n : b.notes) {
-                int nf = n.fret + semitones;
-                if (nf >= 0 && nf <= tr->fretCount) {
-                    n.fret = nf;
-                    changed = true;
+    const int numStr = tr->getStringCount();
+    const int maxFret = tr->fretCount;
+
+    // Remap a single note by `semitones`:
+    // 1. Prefer keeping the same string when fret + semitones stays inside [0, maxFret] and unoccupied.
+    // 2. Otherwise (especially for ±12 octave shifts!), find the best playable unoccupied string for targetMidi
+    //    whose fret is closest to the original fret position.
+    auto transposeBeatNotes = [&](Beat& b, bool singleNoteAtCursorOnly, int& movedCount, int& skippedCount, Note* outAuditionNote, int& outCursorStr) {
+        if (b.isRest || b.notes.empty()) return;
+
+        std::vector<Note> result;
+        std::array<bool, 16> usedStr {};
+
+        // If single-note mode, preserve all other strings in this beat first
+        if (singleNoteAtCursorOnly) {
+            for (const auto& n : b.notes) {
+                if (n.stringIndex != cursor.stringIndex) {
+                    result.push_back(n);
+                    if (n.stringIndex >= 0 && n.stringIndex < 16)
+                        usedStr[static_cast<size_t>(n.stringIndex)] = true;
                 }
             }
+        }
+
+        // Process target notes (highest pitch first when transposing up, lowest first when transposing down
+        // so multi-note chords distribute cleanly across strings without collisions)
+        std::vector<Note> toMove;
+        for (const auto& n : b.notes) {
+            if (!singleNoteAtCursorOnly || n.stringIndex == cursor.stringIndex)
+                toMove.push_back(n);
+        }
+        std::sort(toMove.begin(), toMove.end(), [&](const Note& a, const Note& c) {
+            int ma = tr->getMidiNoteFor(a.stringIndex, a.fret);
+            int mc = tr->getMidiNoteFor(c.stringIndex, c.fret);
+            return (semitones > 0) ? (ma > mc) : (ma < mc);
         });
-    } else if (auto* beat = getCursorBeat()) {
-        if (auto* n = beat->findNoteOnString(cursor.stringIndex)) {
-            int nf = n->fret + semitones;
-            if (nf >= 0 && nf <= tr->fretCount) {
-                n->fret = nf;
-                changed = true;
-                if (onAuditionNote) onAuditionNote(cursor.trackIndex, *n);
+
+        for (Note n : toMove) {
+            int targetMidi = tr->getMidiNoteFor(n.stringIndex, n.fret) + semitones;
+            int sameStrFret = n.fret + semitones;
+
+            int chosenStr = -1;
+            int chosenFret = -1;
+
+            // 1. Try keeping the exact same string first
+            if (n.stringIndex >= 0 && n.stringIndex < numStr && n.stringIndex < 16
+                && sameStrFret >= 0 && sameStrFret <= maxFret
+                && !usedStr[static_cast<size_t>(n.stringIndex)]) {
+                chosenStr = n.stringIndex;
+                chosenFret = sameStrFret;
+            } else {
+                // 2. Automatically search all other unoccupied strings for exact targetMidi
+                int bestCost = 1000000;
+                for (int s = 0; s < numStr && s < 16; ++s) {
+                    if (usedStr[static_cast<size_t>(s)]) continue;
+                    int f = targetMidi - (tr->stringTuning[static_cast<size_t>(s)] + tr->capo);
+                    if (f < 0 || f > maxFret) continue;
+                    int cost = std::abs(f - n.fret) * 3 + std::abs(s - n.stringIndex);
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        chosenStr = s;
+                        chosenFret = f;
+                    }
+                }
+            }
+
+            if (chosenStr >= 0) {
+                n.stringIndex = chosenStr;
+                n.fret = chosenFret;
+                usedStr[static_cast<size_t>(chosenStr)] = true;
+                result.push_back(n);
+                movedCount++;
+                if (outAuditionNote) *outAuditionNote = n;
+                if (singleNoteAtCursorOnly) outCursorStr = chosenStr;
+            } else {
+                // Out of entire instrument range: keep original note intact
+                if (n.stringIndex >= 0 && n.stringIndex < 16)
+                    usedStr[static_cast<size_t>(n.stringIndex)] = true;
+                result.push_back(n);
+                skippedCount++;
             }
         }
+
+        std::sort(result.begin(), result.end(), [](const Note& a, const Note& c) {
+            return a.stringIndex < c.stringIndex;
+        });
+        b.notes = std::move(result);
+    };
+
+    int movedCount = 0;
+    int skippedCount = 0;
+    Note auditionNote;
+    bool hasAudition = false;
+    int nextCursorStr = cursor.stringIndex;
+
+    if (selectionActive) {
+        forEachSelectedBeat([&](Measure&, Beat& b, int, int) {
+            transposeBeatNotes(b, false, movedCount, skippedCount, nullptr, nextCursorStr);
+        });
+    } else if (auto* beat = getCursorBeat()) {
+        int prevMoved = movedCount;
+        transposeBeatNotes(*beat, true, movedCount, skippedCount, &auditionNote, nextCursorStr);
+        hasAudition = (movedCount > prevMoved);
     }
 
-    if (changed) {
+    if (movedCount > 0) {
+        cursor.stringIndex = std::clamp(nextCursorStr, 0, std::max(0, numStr - 1));
         if (onSongModified) onSongModified();
+        if (onCursorMoved) onCursorMoved(cursor);
+        if (hasAudition && onAuditionNote) onAuditionNote(cursor.trackIndex, auditionNote);
+        if (onStatusHint) {
+            juce::String label;
+            if (semitones == 12)       label = i18n::tr("Transposed +1 octave (+12 semitones)", "1 oktav yukarı taşındı (+12 yarım ton)");
+            else if (semitones == -12) label = i18n::tr("Transposed -1 octave (-12 semitones)", "1 oktav aşağı taşındı (-12 yarım ton)");
+            else if (semitones > 0)    label = i18n::tr("Transposed +", "Transpoze +") + juce::String(semitones) + i18n::tr(" semitone(s)", " yarım ton");
+            else                       label = i18n::tr("Transposed ", "Transpoze ") + juce::String(semitones) + i18n::tr(" semitone(s)", " yarım ton");
+            if (skippedCount > 0)
+                label += i18n::tr(" (some notes reached instrument range limit)", " (bazı notalar enstrüman aralığı sınırına ulaştı)");
+            onStatusHint(label);
+        }
         repaint();
+    } else if (skippedCount > 0 && onStatusHint) {
+        onStatusHint(i18n::tr("Cannot transpose further: target pitch is outside instrument fret range.",
+                              "Daha fazla taşınamıyor: hedef ses enstrümanın perde aralığı dışında."));
     }
 }
 
@@ -2180,6 +2331,9 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
     m.addSeparator();
     m.addItem(13, i18n::tr("Change Measure Time Signature...", "Ölçü Birimini Değiştir..."));
     m.addItem(17, i18n::tr("Insert / Edit Chord Diagram...\tA", "Akor Ekle / Düzenle...\tA"));
+    m.addItem(18, i18n::tr("Transpose +1 Octave\tAlt+Shift+Up", "1 Oktav Yukarı Taşı\tAlt+Shift+Yukarı"));
+    m.addItem(19, i18n::tr("Transpose -1 Octave\tAlt+Shift+Down", "1 Oktav Aşağı Taşı\tAlt+Shift+Aşağı"));
+    m.addItem(20, i18n::tr("Humanize Selection / Measures...\tCtrl+Shift+H", "Seçili Ölçüleri İnsanlaştır (Humanize)...\tCtrl+Shift+H"));
     m.addItem(14, i18n::tr("Fill with AI...\tCtrl+Shift+G", "AI ile Doldur...\tCtrl+Shift+G"));
     m.addSeparator();
     m.addItem(9,  i18n::tr("Insert Beat\tInsert", "Vuruş Ekle\tInsert"));
@@ -2229,6 +2383,15 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
                     break;
                 case 17:
                     if (onRequestChordDialog) onRequestChordDialog();
+                    break;
+                case 18:
+                    transposeSelection(+12);
+                    break;
+                case 19:
+                    transposeSelection(-12);
+                    break;
+                case 20:
+                    if (onRequestHumanizeDialog) onRequestHumanizeDialog();
                     break;
                 case 101: setStrumDurationAtCursor(128); break;
                 case 102: setStrumDurationAtCursor(64);  break;
@@ -3393,6 +3556,10 @@ bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
         // Let MainComponent handle Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+O, Ctrl+N
         return false;
     }
+
+    // Alt+Shift+Up / Alt+Shift+Down transposes selected note(s) +1 / -1 octave (+12 / -12 semitones)
+    if (alt && shift && code == juce::KeyPress::upKey)   { transposeSelection(+12); return true; }
+    if (alt && shift && code == juce::KeyPress::downKey) { transposeSelection(-12); return true; }
 
     // Guitar Pro: Alt+Up / Alt+Down shifts note to adjacent string keeping exact same pitch!
     if (alt && code == juce::KeyPress::upKey)   { shiftNoteString(-1); return true; }

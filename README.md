@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-Early%20Alpha%20(v0.1.0)-f2a93b?style=for-the-badge" alt="Early Alpha" />
+  <img src="https://img.shields.io/badge/status-Early%20Alpha%20(v0.2.0)-f2a93b?style=for-the-badge" alt="Early Alpha" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-5992ff?style=for-the-badge" alt="Windows x64" />
   <img src="https://img.shields.io/badge/C%2B%2B17-JUCE%207.0.12-34c77b?style=for-the-badge" alt="C++17 + JUCE 7" />
   <img src="https://img.shields.io/badge/VST2%20%2F%20VST3-Real--Time%20Host-75b8ff?style=for-the-badge" alt="VST2/VST3 Host" />
@@ -18,9 +18,9 @@
 > [!WARNING]
 > **Early Version / Active Development (Erken Sürüm — Geliştirme Aşamasında)**
 >
-> **EN:** `tab.io` is currently in an **early preview stage (`v0.1.0-alpha`)** and is **actively being developed**. New features, UI refinements, notation improvements, and bug fixes are continuously being added. You may encounter rough edges or unfinished behaviors — feedback and issue reports are always welcome!
+> **EN:** `tab.io` is currently in an **early preview stage (`v0.2.0-alpha`)** and is **actively being developed**. New features, UI refinements, notation improvements, and bug fixes are continuously being added. You may encounter rough edges or unfinished behaviors — feedback and issue reports are always welcome!
 >
-> **TR:** `tab.io` şu anda **erken geliştirme aşamasında (`v0.1.0-alpha`)** olup **aktif olarak geliştirilmeye devam edilmektedir**. Yeni özellikler, arayüz iyileştirmeleri ve hata düzeltmeleri düzenli olarak eklenmektedir. Erken sürüm olduğu için ufak eksikler veya hatalarla karşılaşabilirsiniz — geri bildirimleriniz ve hata bildirimleriniz her zaman değerlidir!
+> **TR:** `tab.io` şu anda **erken geliştirme aşamasında (`v0.2.0-alpha`)** olup **aktif olarak geliştirilmeye devam edilmektedir**. Yeni özellikler, arayüz iyileştirmeleri ve hata düzeltmeleri düzenli olarak eklenmektedir. Erken sürüm olduğu için ufak eksikler veya hatalarla karşılaşabilirsiniz — geri bildirimleriniz ve hata bildirimleriniz her zaman değerlidir!
 
 ---
 
@@ -50,8 +50,9 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 
 ### Guitar Pro-Style Dual Score Editor (Standard Notation + TAB + Drums)
 - **Welcome Start Page**: Clean Guitar Pro 8-inspired start screen with Recent Files, Local Files, Templates, Examples, and live sheet preview.
-- **Full Multi-Instrument Support**: 6/7/8-string guitars (Standard E, Drop D, Eb, D Standard, Drop C, Open G/D, DADGAD, custom per-string tuning, capo), 4/5-string bass guitars, and full **GM Drums / Percussion (Ch 10)** with percussion noteheads (`X`, `⊗`, `◇`).
-- **Track Inspector with Instrument Icons & Drag-and-Drop Reordering**: Custom vector icons per instrument type, right-click track management, and smooth drag-and-drop track reordering (moving both tracks and their loaded VST chains together).
+- **Full Multi-Instrument Support**: 6/7/8-string guitars (Standard E, Drop D, Eb, D Standard, Drop C, Open G/D, DADGAD, custom per-string tuning, capo), 4/5-string bass guitars, **Turkish & Arabic Fretless Oud (Ud)** (with authentic double-course fretless neck, rosette, and Bolahenk / Arabic tunings), and full **GM Drums / Percussion (Ch 10)** with percussion noteheads (`X`, `⊗`, `◇`).
+- **Track Inspector with Instrument Icons & Drag-and-Drop Reordering**: Custom vector icons per instrument type (Guitar, Acoustic, Bass, Oud, Drums, Keys, Vocals), right-click track management, and smooth drag-and-drop track reordering (moving both tracks and their loaded VST chains together).
+- **Humanize Performance Module (`Ctrl+Shift+H`)**: Studio-grade humanizer with 5 feel presets (*Tight Studio / Metal*, *Natural Rock / Groove*, *Acoustic*, *Live Drummer*, *Loose Jazz / Blues*), VST articulation-safe velocity variation, groove/backbeat accents, micro-timing jitter & rush/laid-back pocket, note gate variation, chord micro-spread, and one-click **Reset / Quantize**.
 - **Rich Guitar Techniques & Multi-Note Editing**:
   - Cross-measure **Ties (`L`)** — pressing `L` on any empty beat automatically searches backwards on that string (even across barlines) and extends the note up to the cursor!
   - Cross-measure **Hammer-On / Pull-Off (`H`)** and **Slides (`S`)** (both visually across barlines/system breaks and in legato playback).
@@ -59,9 +60,10 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
   - **Multi-note selection** support for articulations, copy/paste, and **`Ctrl+Shift+C`** Copy All Tracks / Paste All Tracks.
 - **Guitar Pro Chord Library & Strum Duration (`A`)**: Interactive chord diagram builder & library with live VST audition, mini chord diagrams above the staff, and musical note-value brush/strum speed (`1/128` to `1/4`) for Downstrum (`D`) and Upstrum (`U`).
 
-### Interactive Fretboard, Scale Overlay, Find Scale & Drum Kit Map
-- **Scale Library & Fretboard Overlay**: 24 scales across all 12 keys (Major, Natural/Harmonic/Melodic Minor, Pentatonic, Blues, Church Modes, Phrygian Dominant, Hungarian Minor, Japanese Hirajoshi, etc.) with root highlighting and **Notes / Intervals** display toggle.
-- **Find Scale (`Ctrl+Shift+K`)**: Analyzes notes in selected measures or the entire track and ranks the best matching scales with `%` match accuracy.
+### Interactive Fretboard, Oud Neck, Scale / Makam Overlay, Find Scale & Drum Kit Map
+- **Scale & Turkish Makam Library (39 Scales × 12 Keys)**: Full Western scale & mode library plus **13 dedicated Turkish Makam / Oud scales** (*Hicaz Hümayun, Hicaz Uzzal, Hicazkar, Nihavend Doğal/Yedenli, Kürdi/Kürdilihicazkar, Hüseyni/Uşşak, Rast/Mahur, Saba, Hüzzam, Karcığar, Suzinak, Nikriz*), with per-project scale persistence saved inside `.tabio` files and **Notes / Intervals** toggle.
+- **Authentic Fretless Oud Fingerboard**: Selecting an Oud track switches the bottom neck into an ebony/rosewood fretless Oud fingerboard with spruce rosette detail, paired double-course strings + bass bam string, and Makam-first scale selection.
+- **Find Scale (`Ctrl+Shift+K`)**: Analyzes notes in selected measures or the entire track and ranks the best matching scales (or Turkish Makams on Oud tracks!) with `%` match accuracy.
 - **Interactive GM Drum Kit Map**: Automatically switches the bottom fretboard into a color-coded clickable GM Drum Kit Map (Kick, Snare, Hi-Hat, Toms, Cymbals, Percussion) whenever a drum track is selected.
 
 ### Extras, AI & File Formats
@@ -85,7 +87,7 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 | `Shift + Arrows` / Drag | Select multi-beat or multi-measure range |
 | `Ctrl + C` / `Ctrl + X` / `Ctrl + V` | Copy / Cut / Paste selection |
 | `Ctrl + Shift + C` | Copy selection across **all tracks** (paste with `Ctrl + V`) |
-| `C` | Repeat / duplicate current beat to next beat |
+| `C` | Repeat / duplicate current beat to next empty slot (never overwrites existing notes) |
 | `Space` / `Shift + Space` | Play–Pause / Stop |
 | `+` / `-` | Shorten / lengthen note duration (`1/4` ↔ `1/8`, etc.) |
 | `.` / `/` / `R` | Dotted note / Triplet / Rest |
@@ -98,6 +100,8 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 | `A` | Open Chord Diagram Library & Editor |
 | `Alt + Up / Down` | Move note to adjacent string keeping identical pitch |
 | `Shift + Up / Down` | Transpose selected note(s) ±1 semitone |
+| `Alt + Shift + Up / Down` | Transpose selected note(s) **±1 octave (±12 semitones)** with smart string remapping |
+| `Ctrl + Shift + H` | Open **Humanize Performance** dialog (velocity, groove, timing, gate, pocket) |
 | `Delete` / `Insert` | Clear note/selection / Insert beat |
 | `Ctrl + Shift + X` | Delete current measure (`Ctrl + Z` undoable) |
 | `Ctrl + Shift + K` | **Find Scale** on fretboard from written notes |

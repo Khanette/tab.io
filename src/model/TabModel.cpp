@@ -195,6 +195,24 @@ ArticulationMap ArticulationMap::createOdinII() {
     return m;
 }
 
+ArticulationMap ArticulationMap::createOud() {
+    ArticulationMap m = createStandard();
+    m.presetName = "Oud / Ud (Natural Dynamics + Fretless Bend)";
+    m.pitchBendRangeSemitones = 2;
+    m.midiOctaveOffset = 0;
+    m.useVelocityArticulationRanges = false;
+    m.useNativeLegatoHopo = true;
+    m.useNativeLegatoSlide = false; // Smooth continuous fretless pitch-bend slide!
+    m.midiGuitarModePerString = false;
+    m.useSustainPedalForLetRing = true;
+    m.strumSpreadQuarters = 0.026f;
+    m.palmMuteGateFactor = 0.45f;
+    m.deadNoteGateFactor = 0.14f;
+    m.vibratoCC = 1;
+    m.vibratoDepth = 64;
+    return m;
+}
+
 static Duration denominatorToDuration(int den) {
     switch (den) {
         case 1:  return Duration::Whole;
@@ -343,6 +361,28 @@ Track Track::createBass4String(const juce::String& trackName, juce::Colour col) 
 Track Track::createBass5String(const juce::String& trackName, juce::Colour col) {
     Track t = createBass4String(trackName, col);
     t.stringTuning = { 43, 38, 33, 28, 23 }; // G2 D2 A1 E1 B0
+    return t;
+}
+
+Track Track::createTurkishOud(const juce::String& trackName, juce::Colour col) {
+    Track t;
+    t.id = juce::Uuid().toString();
+    t.name = trackName;
+    t.colour = col;
+    t.isOud = true;
+    t.clef = ClefType::TrebleGuitar;
+    t.fretCount = 15; // Fretless Oud playable neck span (0..15 semitones)
+    // Standard Turkish Oud (Bolahenk, High -> Low): D4 A3 E3 B2 F#2 C#2
+    t.stringTuning = { 62, 57, 52, 47, 42, 37 };
+    t.articulation = ArticulationMap::createOud();
+    t.fxPlugins.resize(4);
+    return t;
+}
+
+Track Track::createArabicOud(const juce::String& trackName, juce::Colour col) {
+    Track t = createTurkishOud(trackName, col);
+    // Standard Arabic Oud (High -> Low): C4 G3 D3 A2 F2 C2
+    t.stringTuning = { 60, 55, 50, 45, 41, 36 };
     return t;
 }
 
@@ -528,6 +568,9 @@ juce::var Song::toJson() const {
     root->setProperty("artist", artist);
     root->setProperty("album", album);
     root->setProperty("tempo", tempo);
+    root->setProperty("scaleEnabled", scaleEnabled);
+    root->setProperty("scaleRootPc", scaleRootPc);
+    root->setProperty("scaleIndex", scaleIndex);
 
     juce::Array<juce::var> tracksArr;
     for (const auto& t : tracks) {
@@ -536,6 +579,7 @@ juce::var Song::toJson() const {
         to->setProperty("name", t.name);
         to->setProperty("colour", t.colour.toString());
         to->setProperty("isPercussion", t.isPercussion);
+        to->setProperty("isOud", t.isOud);
         to->setProperty("midiChannel", t.midiChannel);
         to->setProperty("capo", t.capo);
         to->setProperty("fretCount", t.fretCount);
@@ -610,6 +654,10 @@ juce::var Song::toJson() const {
                     no->setProperty("harmonicType", static_cast<int>(n.harmonicType));
                     no->setProperty("dynamic", static_cast<int>(n.dynamic));
                     no->setProperty("velocityOverride", n.velocityOverride);
+                    if (std::abs(n.humanizeTimingMs) > 0.01f)
+                        no->setProperty("humanizeTimingMs", n.humanizeTimingMs);
+                    if (std::abs(n.humanizeDurationScale - 1.0f) > 0.005f)
+                        no->setProperty("humanizeDurationScale", n.humanizeDurationScale);
                     notesArr.add(juce::var(no));
                 }
                 bo->setProperty("notes", notesArr);
@@ -635,6 +683,12 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
     s.artist = root->getProperty("artist").toString();
     s.album = root->getProperty("album").toString();
     s.tempo = std::clamp(static_cast<double>(root->getProperty("tempo")), 20.0, 360.0);
+    if (root->hasProperty("scaleEnabled"))
+        s.scaleEnabled = static_cast<bool>(root->getProperty("scaleEnabled"));
+    if (root->hasProperty("scaleRootPc"))
+        s.scaleRootPc = ((static_cast<int>(root->getProperty("scaleRootPc")) % 12) + 12) % 12;
+    if (root->hasProperty("scaleIndex"))
+        s.scaleIndex = std::max(0, static_cast<int>(root->getProperty("scaleIndex")));
 
     if (auto* tracksArr = root->getProperty("tracks").getArray()) {
         for (const auto& tv : *tracksArr) {
@@ -647,6 +701,8 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
             t.name = to->getProperty("name").toString();
             t.colour = juce::Colour::fromString(to->getProperty("colour").toString());
             t.isPercussion = static_cast<bool>(to->getProperty("isPercussion"));
+            if (to->hasProperty("isOud"))
+                t.isOud = static_cast<bool>(to->getProperty("isOud"));
             t.midiChannel = std::clamp(static_cast<int>(to->getProperty("midiChannel")), 1, 16);
             t.capo = static_cast<int>(to->getProperty("capo"));
             t.fretCount = t.isPercussion ? 127 : std::clamp(static_cast<int>(to->getProperty("fretCount")), 12, 30);
@@ -732,6 +788,10 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
                                     n.harmonicType = static_cast<HarmonicType>(static_cast<int>(no->getProperty("harmonicType")));
                                     n.dynamic = static_cast<Dynamic>(static_cast<int>(no->getProperty("dynamic")));
                                     n.velocityOverride = static_cast<int>(no->getProperty("velocityOverride"));
+                                    if (no->hasProperty("humanizeTimingMs"))
+                                        n.humanizeTimingMs = std::clamp(static_cast<float>(no->getProperty("humanizeTimingMs")), -60.0f, 60.0f);
+                                    if (no->hasProperty("humanizeDurationScale"))
+                                        n.humanizeDurationScale = std::clamp(static_cast<float>(no->getProperty("humanizeDurationScale")), 0.4f, 1.5f);
                                     b.notes.push_back(n);
                                 }
                             }

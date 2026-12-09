@@ -68,6 +68,7 @@ MainComponent::MainComponent()
     };
     scoreComponent.onRequestAiFill = [this]() { doOpenAiFillDialog(); };
     scoreComponent.onRequestChordDialog = [this]() { doOpenChordDialog(); };
+    scoreComponent.onRequestHumanizeDialog = [this]() { doOpenHumanizeDialog(); };
 
     scoreViewport.setViewedComponent(&scoreComponent, false);
     scoreViewport.setScrollBarsShown(true, true);
@@ -208,6 +209,9 @@ MainComponent::MainComponent()
         doFindScale(false, false);
     };
     fretboard.onScaleChanged = [this](int rootPc, int scaleIdx, bool enabled) {
+        song.scaleRootPc = rootPc;
+        song.scaleIndex = scaleIdx;
+        song.scaleEnabled = enabled;
         if (enabled) {
             const auto& lib = getScaleLibrary();
             if (scaleIdx >= 0 && scaleIdx < static_cast<int>(lib.size())) {
@@ -283,6 +287,7 @@ void MainComponent::performUndo() {
         audioEngine.syncTracksWithSong(song);
         scoreComponent.setSong(&song);
         inspectorPanel.setSongAndTrack(&song, scoreComponent.getCursor().trackIndex);
+        fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
         syncAllUiFromCursor();
         if (aiFillComp) aiFillComp->refreshFromLiveSong(false);
     }
@@ -298,6 +303,7 @@ void MainComponent::performRedo() {
         audioEngine.syncTracksWithSong(song);
         scoreComponent.setSong(&song);
         inspectorPanel.setSongAndTrack(&song, scoreComponent.getCursor().trackIndex);
+        fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
         syncAllUiFromCursor();
         if (aiFillComp) aiFillComp->refreshFromLiveSong(false);
     }
@@ -462,6 +468,8 @@ void MainComponent::addTrackByTemplate(const juce::String& type) {
     else if (type == "guitar8") t = Track::createGuitar8String("8-String Guitar " + juce::String(n));
     else if (type == "bass4") t = Track::createBass4String("Bass Guitar " + juce::String(n));
     else if (type == "bass5") t = Track::createBass5String("5-String Bass " + juce::String(n));
+    else if (type == "oud_tr") t = Track::createTurkishOud(i18n::tr("Turkish Oud ", "Türk Udu ") + juce::String(n));
+    else if (type == "oud_ar") t = Track::createArabicOud(i18n::tr("Arabic Oud ", "Arap Udu ") + juce::String(n));
     else if (type == "drums") t = Track::createDrums("Drums " + juce::String(n));
     else t = Track::createGuitar6String("Electric Guitar " + juce::String(n));
 
@@ -696,6 +704,46 @@ void MainComponent::doOpenChordDialog() {
     opts.launchAsync();
 }
 
+void MainComponent::doOpenHumanizeDialog() {
+    if (song.tracks.empty()) return;
+
+    auto cur = scoreComponent.getCursor();
+    int trackIdx = std::clamp(cur.trackIndex, 0, static_cast<int>(song.tracks.size()) - 1);
+    const auto& tr = song.tracks[static_cast<size_t>(trackIdx)];
+    int maxM = std::max(0, static_cast<int>(tr.measures.size()) - 1);
+
+    int mStart = std::clamp(cur.measureIndex, 0, maxM);
+    int mEnd = mStart;
+    bool hasSel = scoreComponent.hasSelection();
+    if (hasSel) {
+        scoreComponent.getSelectedMeasureRange(mStart, mEnd);
+        mStart = std::clamp(mStart, 0, maxM);
+        mEnd = std::clamp(mEnd, mStart, maxM);
+    }
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle = i18n::tr("Humanize Performance", "İnsanlaştır (Humanize)");
+    opts.dialogBackgroundColour = theme::bgDarkest;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar = true;
+    opts.resizable = false;
+
+    auto* comp = new HumanizeDialogComponent(
+        song,
+        trackIdx,
+        mStart,
+        mEnd,
+        hasSel,
+        [this](const juce::String& statusMsg) {
+            onSongEdited();
+            scoreComponent.repaint();
+            setStatusMessage(statusMsg);
+        });
+
+    opts.content.setOwned(comp);
+    opts.launchAsync();
+}
+
 void MainComponent::doFindScale(bool forceCurrentMeasureOnly, bool forceWholeTrack) {
     auto cur = scoreComponent.getCursor();
     if (cur.trackIndex < 0 || cur.trackIndex >= static_cast<int>(song.tracks.size()))
@@ -703,8 +751,8 @@ void MainComponent::doFindScale(bool forceCurrentMeasureOnly, bool forceWholeTra
 
     const auto& tr = song.tracks[static_cast<size_t>(cur.trackIndex)];
     if (tr.isPercussion) {
-        setStatusMessage(i18n::tr("Find Scale is available on Guitar / Bass tracks.",
-                                  "Dizi Bul (Find Scale) sadece Gitar / Bas kanallarında kullanılabilir."));
+        setStatusMessage(i18n::tr("Find Scale is available on Guitar / Bass / Oud tracks.",
+                                  "Dizi Bul (Find Scale) sadece Gitar / Bas / Ud kanallarında kullanılabilir."));
         return;
     }
     if (tr.measures.empty()) return;
@@ -754,6 +802,9 @@ void MainComponent::doFindScale(bool forceCurrentMeasureOnly, bool forceWholeTra
     // Auto-apply top #1 match immediately onto the fretboard
     const auto& best = matches.front();
     juce::String bestSummary = i18n::tr("Detected [", "Tahmin [") + scopeLabel + "]: " + formatMatchText(best);
+    song.scaleRootPc = best.rootPc;
+    song.scaleIndex = best.scaleIndex;
+    song.scaleEnabled = true;
     fretboard.setScaleSelection(best.rootPc, best.scaleIndex, true, bestSummary);
     setStatusMessage(bestSummary);
 
@@ -784,6 +835,9 @@ void MainComponent::doFindScale(bool forceCurrentMeasureOnly, bool forceWholeTra
             juce::String txt = i18n::tr("Scale [", "Dizi [") + scopeLabel + "]: "
                 + juce::String(pitchClassNameSharp(chosen.rootPc)) + " " + scName
                 + " (" + juce::String(static_cast<int>(std::round(chosen.matchPercent))) + "%)";
+            song.scaleRootPc = chosen.rootPc;
+            song.scaleIndex = chosen.scaleIndex;
+            song.scaleEnabled = true;
             fretboard.setScaleSelection(chosen.rootPc, chosen.scaleIndex, true, txt);
             setStatusMessage(txt);
             scoreComponent.grabKeyboardFocus();
@@ -944,6 +998,7 @@ void MainComponent::openTemplateSong(Song templateSong) {
     scoreComponent.setCursor({ 0, 0, 0, 0 });
     transportBar.setTempoValue(song.tempo);
     inspectorPanel.setSongAndTrack(&song, 0);
+    fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
     undoStack.clear();
     pushUndoSnapshot();
     syncAllUiFromCursor();
@@ -967,6 +1022,7 @@ void MainComponent::doNewSong() {
     scoreComponent.setCursor({ 0, 0, 0, 0 });
     transportBar.setTempoValue(song.tempo);
     inspectorPanel.setSongAndTrack(&song, 0);
+    fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
     undoStack.clear();
     pushUndoSnapshot();
     syncAllUiFromCursor();
@@ -993,6 +1049,7 @@ void MainComponent::openProjectFile(const juce::File& f) {
         scoreComponent.setCursor({ 0, 0, 0, 0 });
         transportBar.setTempoValue(song.tempo);
         inspectorPanel.setSongAndTrack(&song, 0);
+        fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
         undoStack.clear();
         pushUndoSnapshot();
         syncAllUiFromCursor();
@@ -1043,6 +1100,9 @@ void MainComponent::openRecentFile(const juce::File& f) {
 
 void MainComponent::doSaveProject(bool saveAs) {
     audioEngine.capturePluginStatesIntoSong(song);
+    song.scaleEnabled = fretboard.isScaleEnabled();
+    song.scaleRootPc  = fretboard.getScaleRootPc();
+    song.scaleIndex   = fretboard.getScaleIndex();
     if (!saveAs && currentProjectFile != juce::File()) {
         auto fileStem = currentProjectFile.getFileNameWithoutExtension().trim();
         if (fileStem.isNotEmpty())
@@ -1074,6 +1134,9 @@ void MainComponent::doSaveProject(bool saveAs) {
             if (fileStem.isNotEmpty())
                 song.title = fileStem;
             audioEngine.capturePluginStatesIntoSong(song);
+            song.scaleEnabled = fretboard.isScaleEnabled();
+            song.scaleRootPc  = fretboard.getScaleRootPc();
+            song.scaleIndex   = fretboard.getScaleIndex();
             if (song.saveToFile(f)) {
                 currentProjectFile = f;
                 AppSettings::instance().addRecentFile(f);
@@ -1102,6 +1165,7 @@ void MainComponent::importGuitarProFile(const juce::File& f) {
         scoreComponent.setCursor({ 0, 0, 0, 0 });
         transportBar.setTempoValue(song.tempo);
         inspectorPanel.setSongAndTrack(&song, 0);
+        fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
         undoStack.clear();
         pushUndoSnapshot();
         syncAllUiFromCursor();
@@ -1143,6 +1207,7 @@ void MainComponent::importMidiFile(const juce::File& f) {
         scoreComponent.setCursor({ 0, 0, 0, 0 });
         transportBar.setTempoValue(song.tempo);
         inspectorPanel.setSongAndTrack(&song, 0);
+        fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
         undoStack.clear();
         pushUndoSnapshot();
         syncAllUiFromCursor();
@@ -1201,6 +1266,7 @@ void MainComponent::doImportPdfOrImage() {
             scoreComponent.setCursor({ 0, 0, 0, 0 });
             transportBar.setTempoValue(song.tempo);
             inspectorPanel.setSongAndTrack(&song, 0);
+            fretboard.setScaleSelection(song.scaleRootPc, song.scaleIndex, song.scaleEnabled);
             undoStack.clear();
             pushUndoSnapshot();
             syncAllUiFromCursor();
@@ -1425,6 +1491,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int idx, const juce::String&) {
         m.addItem(CmdSelectAll, i18n::tr("Select All\tCtrl+A", "Tümünü Seç\tCtrl+A"));
         m.addItem(CmdRepeatBeat, i18n::tr("Repeat Beat (Copy to Next)\tC", "Vuruşu Tekrarla (Sonrakine Kopyala)\tC"));
         m.addItem(CmdChordDialog, i18n::tr("Insert / Edit Chord Diagram...\tA", "Akor Ekle / Düzenle...\tA"));
+        m.addItem(CmdHumanize, i18n::tr("Humanize Selection / Measures...\tCtrl+Shift+H", "Seçili Ölçüleri İnsanlaştır (Humanize)...\tCtrl+Shift+H"));
         m.addSeparator();
         m.addItem(CmdAiFill, i18n::tr("Fill with AI...\tCtrl+Shift+G", "AI ile Doldur...\tCtrl+Shift+G"));
         m.addSeparator();
@@ -1432,6 +1499,8 @@ juce::PopupMenu MainComponent::getMenuForIndex(int idx, const juce::String&) {
         m.addItem(CmdShiftStringDown, i18n::tr("Move Note to Lower String (Same Pitch)\tAlt+Down", "Notayı Alt Tele Taşı (Aynı Ses)\tAlt+Aşağı"));
         m.addItem(CmdTransposeUp, i18n::tr("Transpose +1 Semitone\tShift+Up", "Transpoze +1 Yarım Ton\tShift+Yukarı"));
         m.addItem(CmdTransposeDown, i18n::tr("Transpose -1 Semitone\tShift+Down", "Transpoze -1 Yarım Ton\tShift+Aşağı"));
+        m.addItem(CmdTransposeOctaveUp, i18n::tr("Transpose +1 Octave\tAlt+Shift+Up", "1 Oktav Yukarı Taşı\tAlt+Shift+Yukarı"));
+        m.addItem(CmdTransposeOctaveDown, i18n::tr("Transpose -1 Octave\tAlt+Shift+Down", "1 Oktav Aşağı Taşı\tAlt+Shift+Aşağı"));
         m.addSeparator();
         m.addItem(CmdInsertBeat, i18n::tr("Insert Beat\tInsert", "Vuruş Ekle\tInsert"));
         m.addItem(CmdDeleteBeat, i18n::tr("Delete Beat\tCtrl+Backspace", "Vuruşu Sil\tCtrl+Backspace"));
@@ -1446,6 +1515,9 @@ juce::PopupMenu MainComponent::getMenuForIndex(int idx, const juce::String&) {
         m.addSeparator();
         m.addItem(CmdAddBass4, i18n::tr("Add 4-String Bass", "4 Telli Bas Gitar Ekle"));
         m.addItem(CmdAddBass5, i18n::tr("Add 5-String Bass", "5 Telli Bas Gitar Ekle"));
+        m.addSeparator();
+        m.addItem(CmdAddTurkishOud, i18n::tr("Add Turkish Oud (6-Course D A E B F# C#)", "Türk Udu Ekle (6 Sıra Tel: Re La Mi Si Fa# Do#)"));
+        m.addItem(CmdAddArabicOud, i18n::tr("Add Arabic Oud (6-Course C G D A F C)", "Arap Udu Ekle (6 Sıra Tel: Do Sol Re La Fa Do)"));
         m.addSeparator();
         m.addItem(CmdAddDrums, i18n::tr("Add Drums / Percussion (GM Ch 10)", "Davul / Perküsyon Ekle (GM Ch 10)"));
         m.addSeparator();
@@ -1468,8 +1540,30 @@ juce::PopupMenu MainComponent::getMenuForIndex(int idx, const juce::String&) {
 
             juce::PopupMenu typeSub;
             const auto& lib = getScaleLibrary();
+            bool curTrackIsOud = false;
+            {
+                auto cur = scoreComponent.getCursor();
+                if (cur.trackIndex >= 0 && cur.trackIndex < static_cast<int>(song.tracks.size()))
+                    curTrackIsOud = song.tracks[static_cast<size_t>(cur.trackIndex)].isOud;
+            }
+            auto addMakamItems = [&]() {
+                typeSub.addSectionHeader(i18n::tr("Turkish Makams / Oud", "Türk Makamları / Ud"));
+                for (int i = 0; i < static_cast<int>(lib.size()); ++i) {
+                    if (!lib[static_cast<size_t>(i)].isMakam) continue;
+                    juce::String lbl = i18n::isTurkish()
+                        ? juce::String::fromUTF8(lib[static_cast<size_t>(i)].nameTr)
+                        : juce::String(lib[static_cast<size_t>(i)].nameEn);
+                    typeSub.addItem(CmdScaleTypeBase + i, lbl, true,
+                                    fretboard.isScaleEnabled() && fretboard.getScaleIndex() == i);
+                }
+            };
+            if (curTrackIsOud) {
+                addMakamItems();
+                typeSub.addSeparator();
+            }
             for (int i = 0; i < static_cast<int>(lib.size()); ++i) {
-                if (i == 6 || i == 11 || i == 19)
+                if (lib[static_cast<size_t>(i)].isMakam) continue;
+                if (i == 6 || i == 11 || i == 21)
                     typeSub.addSeparator();
                 juce::String lbl = i18n::isTurkish()
                     ? juce::String::fromUTF8(lib[static_cast<size_t>(i)].nameTr)
@@ -1477,7 +1571,11 @@ juce::PopupMenu MainComponent::getMenuForIndex(int idx, const juce::String&) {
                 typeSub.addItem(CmdScaleTypeBase + i, lbl, true,
                                 fretboard.isScaleEnabled() && fretboard.getScaleIndex() == i);
             }
-            scaleMenu.addSubMenu(i18n::tr("Scale Type", "Dizi (Scale) Türü"), typeSub);
+            if (!curTrackIsOud) {
+                typeSub.addSeparator();
+                addMakamItems();
+            }
+            scaleMenu.addSubMenu(i18n::tr("Scale Type", "Dizi (Scale) / Makam Türü"), typeSub);
 
             scaleMenu.addSeparator();
             scaleMenu.addItem(CmdFindScale, i18n::tr("Find Scale from Notes...\tCtrl+Shift+K", "Notalardan Dizi Tahmin Et (Find Scale)...\tCtrl+Shift+K"));
@@ -1558,11 +1656,14 @@ void MainComponent::menuItemSelected(int id, int) {
         case CmdSelectAll: scoreComponent.selectAll(); break;
         case CmdRepeatBeat: scoreComponent.duplicateCurrentBeat(); break;
         case CmdChordDialog: doOpenChordDialog(); break;
+        case CmdHumanize: doOpenHumanizeDialog(); break;
         case CmdAiFill: doOpenAiFillDialog(); break;
         case CmdShiftStringUp: scoreComponent.shiftNoteString(-1); break;
         case CmdShiftStringDown: scoreComponent.shiftNoteString(+1); break;
         case CmdTransposeUp: scoreComponent.transposeSelection(+1); break;
         case CmdTransposeDown: scoreComponent.transposeSelection(-1); break;
+        case CmdTransposeOctaveUp: scoreComponent.transposeSelection(+12); break;
+        case CmdTransposeOctaveDown: scoreComponent.transposeSelection(-12); break;
         case CmdInsertBeat: scoreComponent.insertBeatAfterCursor(); break;
         case CmdDeleteBeat: scoreComponent.deleteBeatAtCursor(); break;
         case CmdInsertMeasure: {
@@ -1597,6 +1698,8 @@ void MainComponent::menuItemSelected(int id, int) {
         case CmdAddGuitar8: addTrackByTemplate("guitar8"); break;
         case CmdAddBass4: addTrackByTemplate("bass4"); break;
         case CmdAddBass5: addTrackByTemplate("bass5"); break;
+        case CmdAddTurkishOud: addTrackByTemplate("oud_tr"); break;
+        case CmdAddArabicOud: addTrackByTemplate("oud_ar"); break;
         case CmdAddDrums: addTrackByTemplate("drums"); break;
         case CmdTrackSettings: openTrackSettings(scoreComponent.getCursor().trackIndex); break;
         case CmdDuplicateTrack: duplicateTrack(scoreComponent.getCursor().trackIndex); break;
@@ -1656,6 +1759,7 @@ bool MainComponent::keyPressed(const juce::KeyPress& key) {
         if (code == 'S' || code == 's') { doSaveProject(shift); return true; }
         if (code == 'E' || code == 'e') { doExportWav(); return true; }
         if (shift && (code == 'G' || code == 'g')) { doOpenAiFillDialog(); return true; }
+        if (shift && (code == 'H' || code == 'h')) { doOpenHumanizeDialog(); return true; }
         if (shift && (code == 'K' || code == 'k')) { doFindScale(false, false); return true; }
         if (code == 'O' || code == 'o') { doOpenProject(); return true; }
         if (code == 'N' || code == 'n') { doNewSong(); return true; }

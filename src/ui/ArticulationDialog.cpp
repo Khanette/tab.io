@@ -13,6 +13,7 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
     presetCombo.addItem("Ample Guitar (Keyswitches C0-G0)", 6);
     presetCombo.addItem("Odin II / Metal Guitar", 7);
     presetCombo.addItem("Standard (Pitch Bend + CC)", 8);
+    presetCombo.addItem("Oud / Ud (Natural Dynamics + Fretless Bend)", 9);
     presetCombo.onChange = [this]() {
         switch (presetCombo.getSelectedId()) {
             case 1: loadFromMap(ArticulationMap::createOrangeTreeEvolutionVelocity()); break;
@@ -23,6 +24,7 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
             case 6: loadFromMap(ArticulationMap::createAmpleGuitar()); break;
             case 7: loadFromMap(ArticulationMap::createOdinII()); break;
             case 8: loadFromMap(ArticulationMap::createStandard()); break;
+            case 9: loadFromMap(ArticulationMap::createOud()); break;
             default: break;
         }
     };

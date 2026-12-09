@@ -110,13 +110,36 @@ void FretboardComponent::showScalePopupMenu() {
         }
     };
 
+    auto addMakams = [&]() {
+        menu.addSectionHeader(i18n::tr("Turkish Makams / Oud Scales", "Türk Makamları / Ud Dizileri"));
+        for (int i = 0; i < static_cast<int>(lib.size()); ++i) {
+            if (!lib[static_cast<size_t>(i)].isMakam) continue;
+            juce::String lbl = i18n::isTurkish()
+                ? juce::String::fromUTF8(lib[static_cast<size_t>(i)].nameTr)
+                : juce::String(lib[static_cast<size_t>(i)].nameEn);
+            menu.addItem(i + 1, lbl, true, scaleEnabled && i == scaleIndex);
+        }
+    };
+
+    bool isOudTrack = (track != nullptr && track->isOud);
+    if (isOudTrack) {
+        // Put Turkish Makams / Oud Scales right at the top for Oud tracks!
+        addMakams();
+        menu.addSeparator();
+    }
+
     addGroup("Core & Pentatonic / Blues", "Temel & Pentatonik / Blues", 0, 5);
     menu.addSeparator();
     addGroup("Modes", "Modlar", 6, 10);
     menu.addSeparator();
-    addGroup("Harmonic / Melodic & Exotic", "Armonik / Melodik & Egzotik", 11, 18);
+    addGroup("Harmonic / Melodic & Exotic", "Armonik / Melodik & Egzotik", 11, 20);
     menu.addSeparator();
-    addGroup("Symmetric & World", "Simetrik & Dünya Dizileri", 19, static_cast<int>(lib.size()) - 1);
+    addGroup("Symmetric & World", "Simetrik & Dünya Dizileri", 21, 25);
+
+    if (!isOudTrack) {
+        menu.addSeparator();
+        addMakams();
+    }
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&scaleDropBtn),
                        [this](int res) {
@@ -437,7 +460,8 @@ void FretboardComponent::paint(juce::Graphics& g) {
     g.drawLine(0.0f, kScaleBarHeight, static_cast<float>(getWidth()), kScaleBarHeight, 1.0f);
 
     int numStrings = std::max(1, track->getStringCount());
-    int totalFrets = std::clamp(track->fretCount, 12, 24);
+    bool isOud = track->isOud;
+    int totalFrets = isOud ? std::clamp(track->fretCount, 12, 18) : std::clamp(track->fretCount, 12, 24);
 
     float padL = 52.0f;
     float padR = 16.0f;
@@ -446,48 +470,136 @@ void FretboardComponent::paint(juce::Graphics& g) {
     float boardW = std::max(200.0f, static_cast<float>(getWidth()) - padL - padR);
     float boardH = std::max(60.0f, static_cast<float>(getHeight()) - padTop - padBot);
 
-    // Guitar Pro 8 sleek charcoal-slate fretboard neck (#2B2F3B -> #222631)
-    juce::ColourGradient neck(juce::Colour(0xff2e3340), 0.0f, padTop,
-                              juce::Colour(0xff232732), 0.0f, padTop + boardH, false);
-    g.setGradientFill(neck);
-    g.fillRoundedRectangle(padL, padTop, boardW, boardH, 4.0f);
-    g.setColour(theme::borderSubtle);
-    g.drawRoundedRectangle(padL, padTop, boardW, boardH, 4.0f, 1.0f);
+    if (isOud) {
+        // Authentic Fretless Oud Fingerboard (Warm Ebony/Rosewood Neck + Spruce Body & Rosette on Right!)
+        juce::ColourGradient oudNeck(juce::Colour(0xff2c1e16), 0.0f, padTop,
+                                     juce::Colour(0xff1b120d), 0.0f, padTop + boardH, false);
+        g.setGradientFill(oudNeck);
+        g.fillRoundedRectangle(padL, padTop, boardW, boardH, 4.0f);
 
-    // Nut (crisp light silver-white)
-    g.setColour(juce::Colour(0xffe8ecf4));
-    g.fillRect(padL - 4.0f, padTop, 5.0f, boardH);
+        // Warm spruce Oud soundboard transition & ornamental rosette peeking on the right (positions 11+)
+        float bodyJoinX = getFretX(std::min(11, totalFrets), padL, boardW, totalFrets);
+        {
+            juce::Graphics::ScopedSaveState ss(g);
+            juce::Path clipBoard;
+            clipBoard.addRoundedRectangle(padL, padTop, boardW, boardH, 4.0f);
+            g.reduceClipRegion(clipBoard);
 
-    // Fret wires & fret numbers
-    static const int singleDots[] = { 3, 5, 7, 9, 15, 17, 19, 21 };
-    for (int f = 1; f <= totalFrets; ++f) {
-        float x = getFretX(f, padL, boardW, totalFrets);
-        float prevX = getFretX(f - 1, padL, boardW, totalFrets);
-        float midX = (prevX + x) * 0.5f;
+            juce::ColourGradient spruce(juce::Colour(0xffb58750).withAlpha(0.30f), bodyJoinX, padTop,
+                                        juce::Colour(0xff8c5f32).withAlpha(0.45f), padL + boardW, padTop + boardH, false);
+            g.setGradientFill(spruce);
+            g.fillRect(bodyJoinX, padTop, (padL + boardW) - bodyJoinX, boardH);
 
-        g.setColour(juce::Colour(0xff8e97ab).withAlpha(0.75f));
-        g.drawLine(x, padTop, x, padTop + boardH, 1.35f);
+            // Curved neck-to-body wooden purfling border
+            g.setColour(juce::Colour(0xffd4a36a).withAlpha(0.55f));
+            g.drawLine(bodyJoinX, padTop, bodyJoinX, padTop + boardH, 1.5f);
 
-        // Subtle cool-silver inlays
-        g.setColour(juce::Colour(0xffb8c1d4).withAlpha(0.42f));
-        if (f == 12 || f == 24) {
-            g.fillEllipse(midX - 3.5f, padTop + boardH * 0.28f - 3.5f, 7.0f, 7.0f);
-            g.fillEllipse(midX - 3.5f, padTop + boardH * 0.72f - 3.5f, 7.0f, 7.0f);
-        } else {
-            for (int d : singleDots) {
-                if (f == d) {
-                    g.fillEllipse(midX - 3.5f, padTop + boardH * 0.5f - 3.5f, 7.0f, 7.0f);
-                    break;
-                }
+            // Ornamental circular Oud soundhole rosette (şemsiye) motif on right edge
+            float rosR = boardH * 0.42f;
+            float rosCx = padL + boardW - rosR * 0.28f;
+            float rosCy = padTop + boardH * 0.5f;
+            g.setColour(juce::Colour(0xff140d09).withAlpha(0.55f));
+            g.fillEllipse(rosCx - rosR, rosCy - rosR, rosR * 2.0f, rosR * 2.0f);
+            g.setColour(juce::Colour(0xffd9a760).withAlpha(0.55f));
+            g.drawEllipse(rosCx - rosR, rosCy - rosR, rosR * 2.0f, rosR * 2.0f, 1.4f);
+            g.drawEllipse(rosCx - rosR * 0.72f, rosCy - rosR * 0.72f, rosR * 1.44f, rosR * 1.44f, 0.9f);
+            for (int spoke = 0; spoke < 8; ++spoke) {
+                float ang = static_cast<float>(spoke) * juce::MathConstants<float>::pi * 0.25f;
+                g.drawLine(rosCx, rosCy, rosCx + std::cos(ang) * rosR * 0.95f, rosCy + std::sin(ang) * rosR * 0.95f, 0.8f);
             }
         }
 
-        // Fret number below board
-        if (f == 1 || f == 3 || f == 5 || f == 7 || f == 9 || f == 12 || f == 15 || f == 17 || f == 19 || f == 21 || f == 24) {
-            g.setColour(theme::textSecondary);
-            g.setFont(juce::Font(12.5f, juce::Font::bold));
-            g.drawText(juce::String(f), static_cast<int>(midX - 12), static_cast<int>(padTop + boardH + 3),
-                       24, 18, juce::Justification::centred);
+        // Rosewood wooden border trim
+        g.setColour(juce::Colour(0xff8b5e34).withAlpha(0.85f));
+        g.drawRoundedRectangle(padL, padTop, boardW, boardH, 4.0f, 1.2f);
+
+        // Warm bone/ivory Oud nut
+        g.setColour(juce::Colour(0xfff1e3c6));
+        g.fillRect(padL - 4.0f, padTop, 5.0f, boardH);
+
+        // Fretless translucent semitone position guides (NO thick metallic frets!)
+        static const int oudMarkers[] = { 2, 5, 7, 10, 12 };
+        for (int f = 1; f <= totalFrets; ++f) {
+            float x = getFretX(f, padL, boardW, totalFrets);
+            float prevX = getFretX(f - 1, padL, boardW, totalFrets);
+            float midX = (prevX + x) * 0.5f;
+
+            // Subtle hairline guide so users can click accurate semitones on the fretless neck
+            g.setColour(juce::Colour(0xffd6b88d).withAlpha(f == 12 ? 0.34f : 0.16f));
+            g.drawLine(x, padTop + 2.0f, x, padTop + boardH - 2.0f, f == 12 ? 1.1f : 0.75f);
+
+            // Tiny subtle brass position dots along center / octave
+            g.setColour(juce::Colour(0xffd9a760).withAlpha(0.32f));
+            if (f == 12) {
+                g.fillEllipse(midX - 2.6f, padTop + boardH * 0.28f - 2.6f, 5.2f, 5.2f);
+                g.fillEllipse(midX - 2.6f, padTop + boardH * 0.72f - 2.6f, 5.2f, 5.2f);
+            } else {
+                for (int d : oudMarkers) {
+                    if (f == d) {
+                        g.fillEllipse(midX - 2.4f, padTop + boardH * 0.5f - 2.4f, 4.8f, 4.8f);
+                        break;
+                    }
+                }
+            }
+
+            // Position numbers below fretless neck
+            if (f == 1 || f == 2 || f == 3 || f == 5 || f == 7 || f == 9 || f == 10 || f == 12 || f == 14 || f == 15) {
+                g.setColour(juce::Colour(0xffd9b482));
+                g.setFont(juce::Font(12.0f, f == 12 ? juce::Font::bold : juce::Font::plain));
+                g.drawText(juce::String(f), static_cast<int>(midX - 12), static_cast<int>(padTop + boardH + 3),
+                           24, 18, juce::Justification::centred);
+            }
+        }
+
+        // Subtle "OUD / UD" badge at bottom-left
+        g.setColour(juce::Colour(0xffd9a760).withAlpha(0.9f));
+        g.setFont(juce::Font(11.0f, juce::Font::bold));
+        g.drawText(i18n::tr("OUD", "UD"), 6, static_cast<int>(padTop + boardH + 4),
+                   static_cast<int>(padL - 12), 16, juce::Justification::centred);
+    } else {
+        // Guitar Pro 8 sleek charcoal-slate fretboard neck (#2B2F3B -> #222631)
+        juce::ColourGradient neck(juce::Colour(0xff2e3340), 0.0f, padTop,
+                                  juce::Colour(0xff232732), 0.0f, padTop + boardH, false);
+        g.setGradientFill(neck);
+        g.fillRoundedRectangle(padL, padTop, boardW, boardH, 4.0f);
+        g.setColour(theme::borderSubtle);
+        g.drawRoundedRectangle(padL, padTop, boardW, boardH, 4.0f, 1.0f);
+
+        // Nut (crisp light silver-white)
+        g.setColour(juce::Colour(0xffe8ecf4));
+        g.fillRect(padL - 4.0f, padTop, 5.0f, boardH);
+
+        // Fret wires & fret numbers
+        static const int singleDots[] = { 3, 5, 7, 9, 15, 17, 19, 21 };
+        for (int f = 1; f <= totalFrets; ++f) {
+            float x = getFretX(f, padL, boardW, totalFrets);
+            float prevX = getFretX(f - 1, padL, boardW, totalFrets);
+            float midX = (prevX + x) * 0.5f;
+
+            g.setColour(juce::Colour(0xff8e97ab).withAlpha(0.75f));
+            g.drawLine(x, padTop, x, padTop + boardH, 1.35f);
+
+            // Subtle cool-silver inlays
+            g.setColour(juce::Colour(0xffb8c1d4).withAlpha(0.42f));
+            if (f == 12 || f == 24) {
+                g.fillEllipse(midX - 3.5f, padTop + boardH * 0.28f - 3.5f, 7.0f, 7.0f);
+                g.fillEllipse(midX - 3.5f, padTop + boardH * 0.72f - 3.5f, 7.0f, 7.0f);
+            } else {
+                for (int d : singleDots) {
+                    if (f == d) {
+                        g.fillEllipse(midX - 3.5f, padTop + boardH * 0.5f - 3.5f, 7.0f, 7.0f);
+                        break;
+                    }
+                }
+            }
+
+            // Fret number below board
+            if (f == 1 || f == 3 || f == 5 || f == 7 || f == 9 || f == 12 || f == 15 || f == 17 || f == 19 || f == 21 || f == 24) {
+                g.setColour(theme::textSecondary);
+                g.setFont(juce::Font(12.5f, juce::Font::bold));
+                g.drawText(juce::String(f), static_cast<int>(midX - 12), static_cast<int>(padTop + boardH + 3),
+                           24, 18, juce::Justification::centred);
+            }
         }
     }
 
@@ -498,14 +610,31 @@ void FretboardComponent::paint(juce::Graphics& g) {
         g.fillRoundedRectangle(cx - 4.0f, padTop - 2.0f, 8.0f, boardH + 4.0f, 3.0f);
     }
 
-    // Strings & Tuning labels (GP8 style: warm amber badge on active open string!)
+    // Strings & Tuning labels (Oud draws authentic paired double-course strings on courses 1..5 + single bass bam!)
     float strGap = (numStrings > 1) ? (boardH - 18.0f) / static_cast<float>(numStrings - 1) : 0.0f;
     for (int s = 0; s < numStrings; ++s) {
         float sy = padTop + 9.0f + s * strGap;
         float thickness = 1.0f + static_cast<float>(s) * 0.34f;
 
-        g.setColour(s == activeString ? theme::accentBlue.brighter(0.2f) : juce::Colour(0xffbfc7d6).withAlpha(0.68f));
-        g.drawLine(padL - 4.0f, sy, padL + boardW, sy, thickness);
+        if (isOud) {
+            bool isBassBam = (s == numStrings - 1 && numStrings >= 6);
+            auto strCol = (s == activeString)
+                ? theme::accentAmber.brighter(0.25f)
+                : (s <= 1 ? juce::Colour(0xffe6dcc8).withAlpha(0.76f) : juce::Colour(0xffd4b07e).withAlpha(0.74f));
+            g.setColour(strCol);
+            if (isBassBam) {
+                // Single wound bass bam string (6th course)
+                g.drawLine(padL - 4.0f, sy, padL + boardW, sy, 2.2f);
+            } else {
+                // Paired double-course Oud strings (courses 1..5)
+                float pairThickness = 0.85f + static_cast<float>(s) * 0.16f;
+                g.drawLine(padL - 4.0f, sy - 1.15f, padL + boardW, sy - 1.15f, pairThickness);
+                g.drawLine(padL - 4.0f, sy + 1.15f, padL + boardW, sy + 1.15f, pairThickness);
+            }
+        } else {
+            g.setColour(s == activeString ? theme::accentBlue.brighter(0.2f) : juce::Colour(0xffbfc7d6).withAlpha(0.68f));
+            g.drawLine(padL - 4.0f, sy, padL + boardW, sy, thickness);
+        }
 
         auto lblRect = juce::Rectangle<float>(6.0f, sy - 9.0f, padL - 14.0f, 18.0f);
         if (s == activeString) {
@@ -513,7 +642,7 @@ void FretboardComponent::paint(juce::Graphics& g) {
             g.fillRoundedRectangle(lblRect, 3.0f);
             g.setColour(juce::Colour(0xff1b1f27));
         } else {
-            g.setColour(theme::textPrimary.withAlpha(0.9f));
+            g.setColour(isOud ? juce::Colour(0xfff0dcc0) : theme::textPrimary.withAlpha(0.9f));
         }
         g.setFont(juce::Font(13.0f, juce::Font::bold));
         g.drawText(midiNoteToName(track->stringTuning[static_cast<size_t>(s)]),
@@ -637,7 +766,7 @@ void FretboardComponent::mouseDown(const juce::MouseEvent& e) {
         return;
 
     int numStrings = std::max(1, track->getStringCount());
-    int totalFrets = std::clamp(track->fretCount, 12, 24);
+    int totalFrets = track->isOud ? std::clamp(track->fretCount, 12, 18) : std::clamp(track->fretCount, 12, 24);
     float padL = 52.0f;
     float padR = 16.0f;
     float padTop = kScaleBarHeight + 8.0f;

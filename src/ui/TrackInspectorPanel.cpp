@@ -20,6 +20,9 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
         menu.addItem(4, i18n::tr("4-String Bass Guitar", "4 Telli Bas Gitar"));
         menu.addItem(7, i18n::tr("5-String Bass Guitar", "5 Telli Bas Gitar"));
         menu.addSeparator();
+        menu.addItem(8, i18n::tr("Turkish Oud (D A E B F# C#)", "Türk Udu (Re La Mi Si Fa# Do#)"));
+        menu.addItem(9, i18n::tr("Arabic Oud (C G D A F C)", "Arap Udu (Do Sol Re La Fa Do)"));
+        menu.addSeparator();
         menu.addItem(5, i18n::tr("Drums / Percussion (GM Ch 10)", "Davul / Perküsyon (GM Ch 10)"));
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addTrackBtn),
             [this](int res) {
@@ -30,6 +33,8 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
                 else if (res == 6) onAddTrackRequested("guitar8");
                 else if (res == 4) onAddTrackRequested("bass4");
                 else if (res == 7) onAddTrackRequested("bass5");
+                else if (res == 8) onAddTrackRequested("oud_tr");
+                else if (res == 9) onAddTrackRequested("oud_ar");
                 else if (res == 5) onAddTrackRequested("drums");
             });
     };
@@ -77,17 +82,23 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
     tuningCombo.addItem("D Standard (D G C F A d)", 4);
     tuningCombo.addItem("Drop C (C G C F A d)", 5);
     tuningCombo.addItem("4-String Bass (E A D G)", 6);
+    tuningCombo.addItem("Turkish Oud (C# F# B E A D)", 7);
+    tuningCombo.addItem("Turkish Oud Alt-E (E A B E A D)", 8);
+    tuningCombo.addItem("Arabic Oud (C F A D G C)", 9);
     tuningCombo.onChange = [this]() {
         if (!song || activeTrackIndex < 0 || activeTrackIndex >= static_cast<int>(song->tracks.size())) return;
         auto& tr = song->tracks[static_cast<size_t>(activeTrackIndex)];
         if (tr.isPercussion) return;
         switch (tuningCombo.getSelectedId()) {
-            case 1: tr.stringTuning = { 64, 59, 55, 50, 45, 40 }; tr.clef = ClefType::TrebleGuitar; break;
-            case 2: tr.stringTuning = { 64, 59, 55, 50, 45, 38 }; tr.clef = ClefType::TrebleGuitar; break;
-            case 3: tr.stringTuning = { 63, 58, 54, 49, 44, 39 }; tr.clef = ClefType::TrebleGuitar; break;
-            case 4: tr.stringTuning = { 62, 57, 53, 48, 43, 38 }; tr.clef = ClefType::TrebleGuitar; break;
-            case 5: tr.stringTuning = { 62, 57, 53, 48, 43, 36 }; tr.clef = ClefType::TrebleGuitar; break;
-            case 6: tr.stringTuning = { 43, 38, 33, 28 };         tr.clef = ClefType::Bass; break;
+            case 1: tr.stringTuning = { 64, 59, 55, 50, 45, 40 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
+            case 2: tr.stringTuning = { 64, 59, 55, 50, 45, 38 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
+            case 3: tr.stringTuning = { 63, 58, 54, 49, 44, 39 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
+            case 4: tr.stringTuning = { 62, 57, 53, 48, 43, 38 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
+            case 5: tr.stringTuning = { 62, 57, 53, 48, 43, 36 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
+            case 6: tr.stringTuning = { 43, 38, 33, 28 };         tr.clef = ClefType::Bass;         tr.isOud = false; break;
+            case 7: tr.stringTuning = { 62, 57, 52, 47, 42, 37 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = true; tr.fretCount = 15; break;
+            case 8: tr.stringTuning = { 62, 57, 52, 47, 45, 40 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = true; tr.fretCount = 15; break;
+            case 9: tr.stringTuning = { 60, 55, 50, 45, 41, 36 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = true; tr.fretCount = 15; break;
             default: break;
         }
         if (onTrackSettingsChanged) onTrackSettingsChanged();
@@ -248,12 +259,13 @@ void TrackInspectorPanel::drawInstrumentIcon(juce::Graphics& g, const Track& tr,
 
     juce::String lowName = tr.name.toLowerCase();
     bool isDrums    = tr.isPercussion;
-    bool isBass     = !isDrums && (tr.clef == ClefType::Bass || lowName.contains("bass") || lowName.contains("bas"));
-    bool isKeys     = !isDrums && (lowName.contains("piano") || lowName.contains("key") || lowName.contains("synth")
+    bool isOud      = !isDrums && (tr.isOud || lowName.contains("oud") || lowName == "ud" || lowName.startsWith("ud ") || lowName.contains(" ud") || lowName.contains("türk ud"));
+    bool isBass     = !isDrums && !isOud && (tr.clef == ClefType::Bass || lowName.contains("bass") || lowName.contains("bas"));
+    bool isKeys     = !isDrums && !isOud && (lowName.contains("piano") || lowName.contains("key") || lowName.contains("synth")
                                 || lowName.contains("organ") || lowName.contains("klavye") || lowName.contains("piyano")
                                 || lowName.contains("pad"));
-    bool isVocals   = !isDrums && (lowName.contains("vocal") || lowName.contains("voice") || lowName.contains("vokal") || lowName.contains("sing"));
-    bool isAcoustic = !isDrums && !isBass && !isKeys && !isVocals && (lowName.contains("acoustic") || lowName.contains("nylon")
+    bool isVocals   = !isDrums && !isOud && (lowName.contains("vocal") || lowName.contains("voice") || lowName.contains("vokal") || lowName.contains("sing"));
+    bool isAcoustic = !isDrums && !isOud && !isBass && !isKeys && !isVocals && (lowName.contains("acoustic") || lowName.contains("nylon")
                                 || lowName.contains("classical") || lowName.contains("akustik") || lowName.contains("klasik"));
 
     if (isDrums) {
@@ -314,8 +326,40 @@ void TrackInspectorPanel::drawInstrumentIcon(juce::Graphics& g, const Track& tr,
         return;
     }
 
-    // Diagonal Guitars (Bass / Acoustic / Electric) rotated cleanly from bottom-left to top-right
+    // Diagonal Guitars / Oud rotated cleanly from bottom-left to top-right
     auto rot = juce::AffineTransform::rotation(-0.785398f, cx, cy); // -45 deg
+
+    if (isOud) {
+        // Iconic Pear-Shaped Oud / Ud silhouette with circular rosette & sharply bent-back pegbox!
+        juce::Path pear;
+        pear.startNewSubPath(cx - 8.6f, cy);
+        pear.cubicTo(cx - 8.6f, cy - 5.4f, cx - 2.2f, cy - 5.6f, cx + 2.6f, cy - 1.5f);
+        pear.lineTo(cx + 2.6f, cy + 1.5f);
+        pear.cubicTo(cx - 2.2f, cy + 5.6f, cx - 8.6f, cy + 5.4f, cx - 8.6f, cy);
+        pear.closeSubPath();
+        g.setColour(col);
+        g.fillPath(pear, rot);
+
+        // Short fretless Oud neck + signature sharply angled-back pegbox!
+        juce::Path neck;
+        neck.addRectangle(cx + 2.2f, cy - 1.25f, 5.8f, 2.5f);
+        neck.startNewSubPath(cx + 7.8f, cy - 1.25f);
+        neck.lineTo(cx + 11.4f, cy + 1.8f); // Iconic bent-back pegbox angle
+        neck.lineTo(cx + 10.1f, cy + 3.2f);
+        neck.lineTo(cx + 7.2f, cy + 1.25f);
+        neck.closeSubPath();
+        g.setColour(juce::Colour(0xffe8d5b5));
+        g.fillPath(neck, rot);
+
+        // Decorative dark Oud soundhole rosette
+        juce::Path rosette;
+        rosette.addEllipse(cx - 4.4f, cy - 2.0f, 4.0f, 4.0f);
+        g.setColour(theme::bgDarkest);
+        g.fillPath(rosette, rot);
+        g.setColour(juce::Colour(0xfff2c97d).withAlpha(0.85f));
+        g.strokePath(rosette, juce::PathStrokeType(0.8f), rot);
+        return;
+    }
 
     if (isAcoustic) {
         // Classic figure-8 Acoustic / Classical Guitar with round soundhole
@@ -547,7 +591,9 @@ void TrackInspectorPanel::paintListBoxItem(int row, juce::Graphics& g, int width
     g.setColour((instName.isNotEmpty() ? theme::accentGreen : theme::textSecondary.withAlpha(0.72f))
                 .withMultipliedAlpha(isBeingDragged ? 0.55f : 1.0f));
     g.setFont(juce::Font(10.6f));
-    juce::String typeTag = tr.isPercussion ? "[DRUMS] " : (tr.clef == ClefType::Bass ? "[BASS] " : "");
+    juce::String typeTag = tr.isPercussion ? "[DRUMS] "
+        : (tr.isOud ? i18n::tr("[OUD] ", "[UD] ")
+        : (tr.clef == ClefType::Bass ? "[BASS] " : ""));
     g.drawText(typeTag + (instName.isNotEmpty() ? ("VST: " + instName) : i18n::tr("No VST loaded", "VST yüklü değil")),
                textX, 20, textW, 14, juce::Justification::left, true);
 

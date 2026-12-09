@@ -290,6 +290,8 @@ void WelcomeScreenComponent::refreshLists() {
         allItems.push_back({ i18n::tr("7-String Metal Guitar (Standard B)", "7 Telli Metal Gitar (Standard B)"), "B E A D G B e", "TPL", {}, 3, -1 });
         allItems.push_back({ i18n::tr("8-String Extended Range (F#)", "8 Telli Gitar (Standard F#)"), "F# B E A D G B e", "TPL", {}, 4, -1 });
         allItems.push_back({ i18n::tr("4-String Bass Guitar", "4 Telli Bas Gitar"), "E A D G", "TPL", {}, 5, -1 });
+        allItems.push_back({ i18n::tr("Turkish Oud (6-Course Fretless)", "Türk Udu (6 Sıra Tel Perdesiz)"), "C# F# B E A D", "OUD", {}, 9, -1 });
+        allItems.push_back({ i18n::tr("Arabic Oud (6-Course Fretless)", "Arap Udu (6 Sıra Tel Perdesiz)"), "C F A D G C", "OUD", {}, 10, -1 });
         allItems.push_back({ i18n::tr("Drums / Percussion (GM Kit Ch 10)", "Davul / Perküsyon (GM Kit Ch 10)"), "GM Drum Map", "DRM", {}, 6, -1 });
         allItems.push_back({ i18n::tr("Rock Band (Guitar + Bass + Drums)", "Rock Grubu (Gitar + Bas + Davul)"), "3 Tracks", "TPL", {}, 7, -1 });
         allItems.push_back({ i18n::tr("Metal Band (Lead + Rhythm + Bass + Drums)", "Metal Grubu (Lead + Ritim + Bas + Davul)"), "4 Tracks", "TPL", {}, 8, -1 });
@@ -347,6 +349,8 @@ Song WelcomeScreenComponent::buildTemplateSong(int templateId) const {
         case 3: s.tracks.push_back(Track::createGuitar7String("7-String Guitar")); break;
         case 4: s.tracks.push_back(Track::createGuitar8String("8-String Guitar")); break;
         case 5: s.tracks.push_back(Track::createBass4String("Bass Guitar")); break;
+        case 9: s.tracks.push_back(Track::createTurkishOud("Turkish Oud")); break;
+        case 10: s.tracks.push_back(Track::createArabicOud("Arabic Oud")); break;
         case 6: s.tracks.push_back(Track::createDrums("Drum Kit")); break;
         case 7:
             s.tracks.push_back(Track::createGuitar6String("Electric Guitar"));

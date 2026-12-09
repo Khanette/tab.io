@@ -115,7 +115,9 @@ bool MidiExporter::exportSongToMidi(const Song& song, const juce::File& file) {
                         if (note.isTied)
                             continue;
 
-                        double noteStartTick = beatTick + nOrder * perStringTicks;
+                        double measBpm = std::clamp(song.getMeasureTempo(static_cast<int>(mIdx)), 20.0, 360.0);
+                        double humanTimingTicks = static_cast<double>(note.humanizeTimingMs) * (measBpm / 60000.0) * tpq;
+                        double noteStartTick = std::max(0.0, beatTick + nOrder * perStringTicks + humanTimingTicks);
 
                         int ch = (!track.isPercussion && art.midiGuitarModePerString)
                             ? std::clamp(note.stringIndex + 1, 1, 16)
@@ -143,6 +145,8 @@ bool MidiExporter::exportSongToMidi(const Song& song, const juce::File& file) {
                         else if (note.isPalmMute) gate = art.palmMuteGateFactor;
                         if (note.isStaccato) gate = std::min(gate, 0.45);
                         if (note.isLetRing) gate = 1.65;
+                        if (std::abs(note.humanizeDurationScale - 1.0f) > 0.005f)
+                            gate = std::clamp(gate * static_cast<double>(note.humanizeDurationScale), 0.12, 1.85);
 
                         // Calculate tied length across following beats AND measures on same string
                         double totalTicks = beatTicks;

@@ -81,6 +81,7 @@ public:
     std::function<void(const juce::String&)> onStatusHint;
     std::function<void()> onRequestAiFill;
     std::function<void()> onRequestChordDialog;
+    std::function<void()> onRequestHumanizeDialog;
 
     void paint(juce::Graphics& g) override;
     void resized() override;

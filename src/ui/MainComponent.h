@@ -15,6 +15,7 @@
 #include "ArticulationDialog.h"
 #include "TrackPropertiesDialog.h"
 #include "ChordDialog.h"
+#include "HumanizeDialog.h"
 #include "AudioSettingsDialog.h"
 #include "PdfImageImportDialog.h"
 #include "WavExportDialog.h"
@@ -46,10 +47,10 @@ private:
     enum MenuCmd {
         CmdShowWelcome = 99,
         CmdNew = 100, CmdOpen, CmdSave, CmdSaveAs, CmdImportGp, CmdImportMidi, CmdImportPdfImg, CmdExportWav, CmdExportMidi, CmdQuit,
-        CmdUndo = 200, CmdRedo, CmdCut, CmdCopy, CmdCopyAllTracks, CmdPaste, CmdSelectAll, CmdRepeatBeat, CmdChordDialog, CmdAiFill,
-        CmdShiftStringUp, CmdShiftStringDown, CmdTransposeUp, CmdTransposeDown,
+        CmdUndo = 200, CmdRedo, CmdCut, CmdCopy, CmdCopyAllTracks, CmdPaste, CmdSelectAll, CmdRepeatBeat, CmdChordDialog, CmdHumanize, CmdAiFill,
+        CmdShiftStringUp, CmdShiftStringDown, CmdTransposeUp, CmdTransposeDown, CmdTransposeOctaveUp, CmdTransposeOctaveDown,
         CmdInsertBeat, CmdDeleteBeat, CmdInsertMeasure, CmdAppendMeasure, CmdDeleteMeasure,
-        CmdAddGuitar6 = 300, CmdAddDropD, CmdAddGuitar7, CmdAddGuitar8, CmdAddBass4, CmdAddBass5, CmdAddDrums,
+        CmdAddGuitar6 = 300, CmdAddDropD, CmdAddGuitar7, CmdAddGuitar8, CmdAddBass4, CmdAddBass5, CmdAddTurkishOud, CmdAddArabicOud, CmdAddDrums,
         CmdTrackSettings, CmdDuplicateTrack, CmdDeleteTrack, CmdFindScale, CmdToggleScaleOverlay, CmdArticulation,
         CmdToggleNotation = 400, CmdToggleFretboard, CmdToggleInspector,
         CmdAudioSettings = 500, CmdPluginManager, CmdToggleDiscordRpc, CmdPanic, CmdLangEnglish, CmdLangTurkish,
@@ -90,6 +91,7 @@ private:
     void openArticulationMapper(int trackIdx);
     void openTrackSettings(int trackIdx);
     void doOpenChordDialog();
+    void doOpenHumanizeDialog();
     void doFindScale(bool forceCurrentMeasureOnly = false, bool forceWholeTrack = false);
     void openAudioSettings();
     void toggleDiscordPresence();

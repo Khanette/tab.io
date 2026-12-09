@@ -134,6 +134,8 @@ struct Note {
     HarmonicType harmonicType = HarmonicType::None;
     Dynamic dynamic = Dynamic::MF;
     int velocityOverride = -1;
+    float humanizeTimingMs = 0.0f;      // Micro-timing offset in ms (negative = early/rushed, positive = laid-back)
+    float humanizeDurationScale = 1.0f; // Micro-gate / sustain multiplier (1.0 = exact grid)
 
     int computeVelocity() const {
         if (velocityOverride >= 1 && velocityOverride <= 127)
@@ -288,6 +290,7 @@ struct ArticulationMap {
     static ArticulationMap createShreddage3();
     static ArticulationMap createShreddage3Velocity();
     static ArticulationMap createStandard();
+    static ArticulationMap createOud();
     static ArticulationMap createAmpleGuitar();
     static ArticulationMap createOdinII();
 };
@@ -314,6 +317,7 @@ struct Track {
     juce::String name = "Electric Guitar";
     juce::Colour colour = juce::Colour(0xff4ea8de);
     bool isPercussion = false;
+    bool isOud = false;
     int midiChannel = 1;
     int capo = 0;
     int fretCount = 24;
@@ -345,6 +349,8 @@ struct Track {
     static Track createDropDGuitar(const juce::String& trackName, juce::Colour col = juce::Colour(0xfff4a261));
     static Track createBass4String(const juce::String& trackName, juce::Colour col = juce::Colour(0xff2a9d8f));
     static Track createBass5String(const juce::String& trackName, juce::Colour col = juce::Colour(0xff14b8a6));
+    static Track createTurkishOud(const juce::String& trackName = "Turkish Oud", juce::Colour col = juce::Colour(0xffd97706));
+    static Track createArabicOud(const juce::String& trackName = "Arabic Oud", juce::Colour col = juce::Colour(0xffc27803));
     static Track createDrums(const juce::String& trackName, juce::Colour col = juce::Colour(0xffe9c46a));
 };
 
@@ -353,6 +359,9 @@ struct Song {
     juce::String artist;
     juce::String album;
     double tempo = 120.0;
+    bool scaleEnabled = false;
+    int scaleRootPc = 4;   // Default E
+    int scaleIndex = 2;    // Default Minor Pentatonic
     std::vector<Track> tracks;
 
     int getMeasureCount() const {

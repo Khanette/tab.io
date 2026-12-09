@@ -82,6 +82,8 @@ target_sources(tab_io PRIVATE
     src/ui/TrackPropertiesDialog.cpp
     src/ui/ChordDialog.h
     src/ui/ChordDialog.cpp
+    src/ui/HumanizeDialog.h
+    src/ui/HumanizeDialog.cpp
     src/ui/AudioSettingsDialog.h
     src/ui/AudioSettingsDialog.cpp
     src/ui/PdfImageImportDialog.h

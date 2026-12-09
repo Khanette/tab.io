@@ -16,6 +16,7 @@ struct ScaleDefinition {
     uint16_t mask;       // 12-bit pitch-class mask relative to root (bit 0 = Root, bit 7 = P5, ...)
     int noteCount;       // Number of pitch classes in scale
     float commonPrior;   // Subtle tie-breaker favoring standard musical scales on identical coverage
+    bool isMakam = false;// Dedicated Turkish Makam / Oud scale entry
 };
 
 struct ScaleMatch {
@@ -53,33 +54,50 @@ inline const std::vector<ScaleDefinition>& getScaleLibrary() {
     static const std::vector<ScaleDefinition> scales = {
         // Core Diatonic & Modes
         { "Major (Ionian)",                "Majör (Ionian)",                 makeScaleMask({0,2,4,5,7,9,11}),         7, 1.00f },
-        { "Natural Minor (Aeolian)",       "Doğal Minör (Aeolian)",          makeScaleMask({0,2,3,5,7,8,10}),         7, 1.00f },
+        { "Natural Minor (Aeolian)",       "Doğal Minör (Nihavend)",         makeScaleMask({0,2,3,5,7,8,10}),         7, 1.00f },
         { "Minor Pentatonic",              "Minör Pentatonik",               makeScaleMask({0,3,5,7,10}),             5, 0.96f },
         { "Major Pentatonic",              "Majör Pentatonik",               makeScaleMask({0,2,4,7,9}),              5, 0.94f },
         { "Minor Blues",                   "Minör Blues",                    makeScaleMask({0,3,5,6,7,10}),           6, 0.92f },
         { "Major Blues",                   "Majör Blues",                    makeScaleMask({0,2,3,4,7,9}),            6, 0.88f },
         { "Dorian",                        "Dorian",                         makeScaleMask({0,2,3,5,7,9,10}),         7, 0.90f },
-        { "Phrygian",                      "Phrygian (Firigyen)",            makeScaleMask({0,1,3,5,7,8,10}),         7, 0.88f },
+        { "Phrygian (Kurdi)",              "Phrygian (Kürdi)",               makeScaleMask({0,1,3,5,7,8,10}),         7, 0.88f },
         { "Lydian",                        "Lydian (Lidyen)",                makeScaleMask({0,2,4,6,7,9,11}),         7, 0.86f },
         { "Mixolydian",                    "Mixolydian (Miksolidyen)",       makeScaleMask({0,2,4,5,7,9,10}),         7, 0.90f },
         { "Locrian",                       "Locrian (Lokriyen)",             makeScaleMask({0,1,3,5,6,8,10}),         7, 0.72f },
 
-        // Harmonic / Melodic Minor & Metal / Neoclassical
+        // Harmonic / Melodic Minor, Makam & Exotic
         { "Harmonic Minor",                "Armonik Minör",                  makeScaleMask({0,2,3,5,7,8,11}),         7, 0.93f },
-        { "Phrygian Dominant",             "Phrygian Dominant (Hicaz)",      makeScaleMask({0,1,4,5,7,8,10}),         7, 0.91f },
+        { "Phrygian Dominant (Hicaz)",     "Hicaz (Phrygian Dominant)",      makeScaleMask({0,1,4,5,7,8,10}),         7, 0.91f },
+        { "Hicaz Humayun (M6)",            "Hicaz Hümayun / Uzzal (M6)",     makeScaleMask({0,1,4,5,7,9,10}),         7, 0.86f },
+        { "Nikriz (Ukrainian Dorian)",     "Nikriz (Ukrayna Dorian)",        makeScaleMask({0,2,3,6,7,9,10}),         7, 0.84f },
         { "Melodic Minor",                 "Melodik Minör",                  makeScaleMask({0,2,3,5,7,9,11}),         7, 0.84f },
         { "Lydian Dominant",               "Lydian Dominant",                makeScaleMask({0,2,4,6,7,9,10}),         7, 0.76f },
         { "Altered (Super Locrian)",       "Altered (Super Locrian)",        makeScaleMask({0,1,3,4,6,8,10}),         7, 0.70f },
         { "Hungarian Minor (Gypsy)",       "Macar Minör (Gypsy)",            makeScaleMask({0,2,3,6,7,8,11}),         7, 0.80f },
-        { "Double Harmonic (Byzantine)",   "Çift Armonik (Hicazkar)",        makeScaleMask({0,1,4,5,7,8,11}),         7, 0.78f },
+        { "Double Harmonic (Hicazkar)",    "Hicazkar (Çift Armonik)",        makeScaleMask({0,1,4,5,7,8,11}),         7, 0.82f },
         { "Neapolitan Minor",              "Napoliten Minör",                makeScaleMask({0,1,3,5,7,8,11}),         7, 0.72f },
 
-        // Symmetric & World
-        { "Whole Tone",                    "Tam Ton (Whole Tone)",           makeScaleMask({0,2,4,6,8,10}),           6, 0.68f },
-        { "Diminished (Half-Whole)",       "Diminished (Yarım-Tam)",         makeScaleMask({0,1,3,4,6,7,9,10}),       8, 0.65f },
-        { "Diminished (Whole-Half)",       "Diminished (Tam-Yarım)",         makeScaleMask({0,2,3,5,6,8,9,11}),       8, 0.65f },
-        { "Hirajoshi (Japanese)",          "Hirajoshi (Japon)",              makeScaleMask({0,2,3,7,8}),              5, 0.74f },
-        { "Chromatic (All 12 Notes)",      "Kromatik (Tüm 12 Nota)",         0x0FFFu,                                 12, 0.10f }
+        // Symmetric & World (21..25)
+        { "Whole Tone",                    "Tam Ton (Whole Tone)",           makeScaleMask({0,2,4,6,8,10}),           6, 0.68f, false },
+        { "Diminished (Half-Whole)",       "Diminished (Yarım-Tam)",         makeScaleMask({0,1,3,4,6,7,9,10}),       8, 0.65f, false },
+        { "Diminished (Whole-Half)",       "Diminished (Tam-Yarım)",         makeScaleMask({0,2,3,5,6,8,9,11}),       8, 0.65f, false },
+        { "Hirajoshi (Japanese)",          "Hirajoshi (Japon)",              makeScaleMask({0,2,3,7,8}),              5, 0.74f, false },
+        { "Chromatic (All 12 Notes)",      "Kromatik (Tüm 12 Nota)",         0x0FFFu,                                 12, 0.10f, false },
+
+        // Turkish Makam / Oud Scales (26..38) — 12-TET fretless Oud & Makam reference library
+        { "Hicaz (Makam — Humayun)",       "Hicaz (Hümayun / M6)",           makeScaleMask({0,1,4,5,7,9,10}),         7, 0.96f, true },
+        { "Hicaz (Makam — Uzzal / b6)",    "Hicaz (Uzzal / b6)",             makeScaleMask({0,1,4,5,7,8,10}),         7, 0.98f, true },
+        { "Hicazkar (Makam — Zirgule)",    "Hicazkar (Zirgüleli Hicaz)",     makeScaleMask({0,1,4,5,7,8,11}),         7, 0.94f, true },
+        { "Nihavend (Makam — Natural)",    "Nihavend (Doğal / Buselik)",     makeScaleMask({0,2,3,5,7,8,10}),         7, 0.99f, true },
+        { "Nihavend (Makam — Harmonic)",   "Nihavend (Yedenli / Armonik)",   makeScaleMask({0,2,3,5,7,8,11}),         7, 0.97f, true },
+        { "Kurdi / Kurdilihicazkar",       "Kürdi / Kürdilihicazkar",        makeScaleMask({0,1,3,5,7,8,10}),         7, 0.95f, true },
+        { "Huseyni / Ussak (12-TET)",      "Hüseyni / Uşşak (12-TET)",       makeScaleMask({0,2,3,5,7,9,10}),         7, 0.94f, true },
+        { "Rast / Mahur (12-TET)",         "Rast / Mahur (12-TET)",          makeScaleMask({0,2,4,5,7,9,11}),         7, 0.96f, true },
+        { "Saba (Makam — 12-TET)",         "Saba Makamı (12-TET)",           makeScaleMask({0,2,3,4,7,8,10}),         7, 0.90f, true },
+        { "Huzzam (Makam — 12-TET)",       "Hüzzam Makamı (12-TET)",         makeScaleMask({0,1,3,4,7,8,10}),         7, 0.90f, true },
+        { "Karcigar (Makam — 12-TET)",     "Karcığar Makamı (12-TET)",       makeScaleMask({0,2,3,5,6,9,10}),         7, 0.88f, true },
+        { "Suzinak (Makam — 12-TET)",      "Suzinak Makamı (12-TET)",        makeScaleMask({0,2,4,5,7,8,11}),         7, 0.89f, true },
+        { "Nikriz (Makam)",                "Nikriz Makamı",                  makeScaleMask({0,2,3,6,7,9,10}),         7, 0.88f, true }
     };
     return scales;
 }
@@ -216,12 +234,17 @@ inline std::vector<ScaleMatch> findScalesInTrack(const Track& track,
             if (distinctPcs >= 2 && pcCounts[static_cast<size_t>(root)] == 0)
                 tonicScore -= 0.18;
 
+            double makamBonus = track.isOud
+                ? (sc.isMakam ? 0.14 : 0.0)
+                : (sc.isMakam ? -0.06 : 0.0);
+
             double totalScore = weightedFit * 1.55
                               - outPenalty
                               + fillRatio * 0.24
                               + tonicScore
                               + static_cast<double>(sc.commonPrior) * 0.16
-                              + sizeBonus;
+                              + sizeBonus
+                              + makamBonus;
 
             results.push_back({ root, sIdx, matchPct, inCount, totalNotes, totalScore });
         }
@@ -233,9 +256,25 @@ inline std::vector<ScaleMatch> findScalesInTrack(const Track& track,
         return a.matchPercent > b.matchPercent;
     });
 
-    if (static_cast<int>(results.size()) > maxResults)
-        results.resize(static_cast<size_t>(maxResults));
-    return results;
+    // Deduplicate identical (root, pitch-mask) matches so Oud shows Makam names and Guitar shows Western names cleanly
+    std::vector<ScaleMatch> uniqueResults;
+    uniqueResults.reserve(static_cast<size_t>(std::max(1, maxResults)));
+    for (const auto& r : results) {
+        uint16_t rMask = scales[static_cast<size_t>(r.scaleIndex)].mask;
+        bool dup = false;
+        for (const auto& kept : uniqueResults) {
+            if (kept.rootPc == r.rootPc && scales[static_cast<size_t>(kept.scaleIndex)].mask == rMask) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            uniqueResults.push_back(r);
+            if (static_cast<int>(uniqueResults.size()) >= maxResults)
+                break;
+        }
+    }
+    return uniqueResults;
 }
 
 } // namespace notate

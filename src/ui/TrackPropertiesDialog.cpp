@@ -42,8 +42,11 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
     typeCombo.addItem(i18n::tr("Guitar (Treble 8vb)", "Gitar (Sol Anahtarı 8vb)"), 1);
     typeCombo.addItem(i18n::tr("Bass Guitar (Bass Clef)", "Bas Gitar (Fa Anahtarı)"), 2);
     typeCombo.addItem(i18n::tr("Drums / Percussion (GM Ch 10)", "Davul / Perküsyon (GM Ch 10)"), 3);
+    typeCombo.addItem(i18n::tr("Oud / Ud (Fretless, Treble 8vb)", "Ud / Oud (Perdesiz, Sol Anahtarı 8vb)"), 4);
     if (editedTrack.isPercussion)
         typeCombo.setSelectedId(3, juce::dontSendNotification);
+    else if (editedTrack.isOud)
+        typeCombo.setSelectedId(4, juce::dontSendNotification);
     else if (editedTrack.clef == ClefType::Bass)
         typeCombo.setSelectedId(2, juce::dontSendNotification);
     else
@@ -53,18 +56,38 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
         int id = typeCombo.getSelectedId();
         if (id == 3) {
             editedTrack.isPercussion = true;
+            editedTrack.isOud = false;
             editedTrack.clef = ClefType::Percussion;
             editedTrack.midiChannel = 10;
             editedTrack.fretCount = 87;
             editedTrack.stringTuning = { 49, 42, 48, 38, 45, 36 };
             midiChSlider.setValue(10, juce::dontSendNotification);
-        } else if (id == 2) {
+        } else if (id == 4) {
+            bool wasOud = editedTrack.isOud;
             bool wasPerc = editedTrack.isPercussion;
             editedTrack.isPercussion = false;
+            editedTrack.isOud = true;
+            editedTrack.clef = ClefType::TrebleGuitar;
+            if (!wasOud || wasPerc) {
+                editedTrack.stringTuning = { 62, 57, 52, 47, 42, 37 }; // Standard Turkish Oud (D A E B F# C#)
+                editedTrack.fretCount = 15;
+                fretsSlider.setValue(15, juce::dontSendNotification);
+                if (editedTrack.midiChannel == 10) {
+                    editedTrack.midiChannel = 1;
+                    midiChSlider.setValue(1, juce::dontSendNotification);
+                }
+            }
+            stringsCombo.setSelectedId(std::clamp(static_cast<int>(editedTrack.stringTuning.size()), 4, 8), juce::dontSendNotification);
+        } else if (id == 2) {
+            bool wasPerc = editedTrack.isPercussion;
+            bool wasOud = editedTrack.isOud;
+            editedTrack.isPercussion = false;
+            editedTrack.isOud = false;
             editedTrack.clef = ClefType::Bass;
-            if (wasPerc || editedTrack.stringTuning.size() > 5) {
+            if (wasPerc || wasOud || editedTrack.stringTuning.size() > 5) {
                 editedTrack.stringTuning = { 43, 38, 33, 28 };
                 editedTrack.fretCount = 24;
+                fretsSlider.setValue(24, juce::dontSendNotification);
                 if (editedTrack.midiChannel == 10) {
                     editedTrack.midiChannel = 2;
                     midiChSlider.setValue(2, juce::dontSendNotification);
@@ -73,11 +96,14 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
             stringsCombo.setSelectedId(std::clamp(static_cast<int>(editedTrack.stringTuning.size()), 4, 8), juce::dontSendNotification);
         } else {
             bool wasPerc = editedTrack.isPercussion;
+            bool wasOud = editedTrack.isOud;
             editedTrack.isPercussion = false;
+            editedTrack.isOud = false;
             editedTrack.clef = ClefType::TrebleGuitar;
-            if (wasPerc || editedTrack.stringTuning.size() < 6) {
+            if (wasPerc || wasOud || editedTrack.stringTuning.size() < 6) {
                 editedTrack.stringTuning = { 64, 59, 55, 50, 45, 40 };
                 editedTrack.fretCount = 24;
+                fretsSlider.setValue(24, juce::dontSendNotification);
                 if (editedTrack.midiChannel == 10) {
                     editedTrack.midiChannel = 1;
                     midiChSlider.setValue(1, juce::dontSendNotification);
@@ -136,6 +162,11 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
     tuningPresetCombo.addItem("4-Str Bass Standard (E A D G)", 16);
     tuningPresetCombo.addItem("4-Str Bass Drop D (D A D G)", 17);
     tuningPresetCombo.addItem("5-Str Bass Standard (B E A D G)", 18);
+    tuningPresetCombo.addItem("Turkish Oud Standard (C# F# B E A D)", 19);
+    tuningPresetCombo.addItem("Turkish Oud Alt-E (E A B E A D)", 20);
+    tuningPresetCombo.addItem("Turkish Oud Alt-D (D G B E A D)", 21);
+    tuningPresetCombo.addItem("Arabic Oud Standard (C F A D G C)", 22);
+    tuningPresetCombo.addItem("Arabic Oud 5-Course (F A D G C)", 23);
     tuningPresetCombo.setSelectedId(1, juce::dontSendNotification);
     tuningPresetCombo.onChange = [this]() {
         int id = tuningPresetCombo.getSelectedId();
@@ -197,6 +228,7 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
     artPresetCombo.addItem("Ample Guitar (Keyswitches C0-G0)", 7);
     artPresetCombo.addItem("Odin II / Metal Guitar", 8);
     artPresetCombo.addItem("Standard (Pitch Bend + CC)", 9);
+    artPresetCombo.addItem("Oud / Ud (Natural Dynamics + Fretless Bend)", 10);
     artPresetCombo.setSelectedId(1, juce::dontSendNotification);
 
     drumNoteHint.setFont(juce::Font(11.5f));
@@ -291,12 +323,18 @@ void TrackPropertiesDialogComponent::applyTuningPreset(int presetId) {
         case 13: editedTrack.stringTuning = { 64, 59, 55, 50, 45, 40, 33 }; editedTrack.clef = ClefType::TrebleGuitar; break;
         case 14: editedTrack.stringTuning = { 64, 59, 55, 50, 45, 40, 35, 30 }; editedTrack.clef = ClefType::TrebleGuitar; break;
         case 15: editedTrack.stringTuning = { 64, 59, 55, 50, 45, 40, 35, 28 }; editedTrack.clef = ClefType::TrebleGuitar; break;
-        case 16: editedTrack.stringTuning = { 43, 38, 33, 28 }; editedTrack.clef = ClefType::Bass; break;
-        case 17: editedTrack.stringTuning = { 43, 38, 33, 26 }; editedTrack.clef = ClefType::Bass; break;
-        case 18: editedTrack.stringTuning = { 43, 38, 33, 28, 23 }; editedTrack.clef = ClefType::Bass; break;
+        case 16: editedTrack.stringTuning = { 43, 38, 33, 28 }; editedTrack.clef = ClefType::Bass; editedTrack.isOud = false; break;
+        case 17: editedTrack.stringTuning = { 43, 38, 33, 26 }; editedTrack.clef = ClefType::Bass; editedTrack.isOud = false; break;
+        case 18: editedTrack.stringTuning = { 43, 38, 33, 28, 23 }; editedTrack.clef = ClefType::Bass; editedTrack.isOud = false; break;
+        case 19: editedTrack.stringTuning = { 62, 57, 52, 47, 42, 37 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 20: editedTrack.stringTuning = { 62, 57, 52, 47, 45, 40 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 21: editedTrack.stringTuning = { 62, 57, 52, 47, 43, 38 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 22: editedTrack.stringTuning = { 60, 55, 50, 45, 41, 36 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 23: editedTrack.stringTuning = { 60, 55, 50, 45, 41 };     editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
         default: break;
     }
-    typeCombo.setSelectedId(editedTrack.clef == ClefType::Bass ? 2 : 1, juce::dontSendNotification);
+    if (presetId >= 2 && presetId <= 15) editedTrack.isOud = false;
+    typeCombo.setSelectedId(editedTrack.isOud ? 4 : (editedTrack.clef == ClefType::Bass ? 2 : 1), juce::dontSendNotification);
     stringsCombo.setSelectedId(static_cast<int>(editedTrack.stringTuning.size()), juce::dontSendNotification);
     syncStringTuningEditorsFromTrack();
     resized();
@@ -326,6 +364,7 @@ Track TrackPropertiesDialogComponent::buildUpdatedTrack() const {
             case 7: out.articulation = ArticulationMap::createAmpleGuitar(); break;
             case 8: out.articulation = ArticulationMap::createOdinII(); break;
             case 9: out.articulation = ArticulationMap::createStandard(); break;
+            case 10: out.articulation = ArticulationMap::createOud(); break;
             default: break;
         }
     }
