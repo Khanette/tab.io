@@ -22,6 +22,8 @@ public:
 
     void setShowStandardNotation(bool show);
     bool getShowStandardNotation() const { return showStandardNotation; }
+    void setShowVelocityLane(bool show);
+    bool getShowVelocityLane() const { return showVelocityLane; }
 
     void setZoom(float z);
     float getZoom() const { return zoom; }
@@ -38,6 +40,7 @@ public:
     bool hasClipboard() const { return !clipboardSlices.empty() || (clipboardAllTracks && !allTracksClipboard.empty()); }
     int getSelectedBeatCount() const;
     void getSelectedMeasureRange(int& outStartMeasure, int& outEndMeasure) const;
+    void getSelectedBeatRange(int& outStartMeasure, int& outStartBeat, int& outEndMeasure, int& outEndBeat) const;
     void selectAll();
     void selectCurrentMeasure();
     void clearSelection();
@@ -45,7 +48,8 @@ public:
     void copySelectionAllTracks();
     void cutSelection();
     void pasteAtCursor();
-    void deleteSelectionOrNote();
+    void replaceSelectionOrNoteWithRest();
+    void deleteSelectionOrBeatCompletely();
     void duplicateCurrentBeat();
     void shiftNoteString(int deltaString);
     void transposeSelection(int semitones);
@@ -67,7 +71,11 @@ public:
     void applyChordAtCursor(const juce::String& chordName, const std::vector<int>& frets,
                             bool writeNotes, bool showDiagram, bool addDownstrum, int strumDurationDiv = 32);
     void clearChordAtCursor();
+    bool getBendTargetSummary(Note& outSampleNote, int& outNoteCount) const;
+    void applyBendToSelection(bool removeBend, BendType bendType, float bendSemitones,
+                              const std::vector<BendPoint>& points, float smoothness, bool peakVibrato);
     void insertBeatAfterCursor();
+    void insertMeasureBeforeCursor();
     void deleteBeatAtCursor();
     void deleteCurrentMeasure();
 
@@ -80,11 +88,18 @@ public:
     std::function<void()> onStopPlay;
     std::function<void(const juce::String&)> onStatusHint;
     std::function<void()> onRequestAiFill;
+    std::function<void()> onRequestAiRiff;
+    std::function<void()> onRequestAiStrum;
     std::function<void()> onRequestChordDialog;
+    std::function<void()> onRequestBendDialog;
     std::function<void()> onRequestHumanizeDialog;
+    std::function<void()> onRequestSwingDialog;
+    std::function<void(bool)> onVelocityLaneVisibilityChanged;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
@@ -130,11 +145,26 @@ private:
         float height = 180.0f;
         float notationTopY = 0.0f;
         float tabTopY = 0.0f;
+        float velocityTopY = 0.0f;
+        float velocityHeight = 0.0f;
+    };
+
+    struct VelocityStemHit {
+        int systemIndex = 0;
+        int measureIndex = 0;
+        int beatIndex = 0;
+        int stringIndex = 0;
+        float x = 0.0f;
+        float stemTopY = 0.0f;
+        float laneTopY = 0.0f;
+        float laneBottomY = 0.0f;
+        int velocity = 90;
     };
 
     Track* getActiveTrack();
     const Track* getActiveTrack() const;
     Beat* getCursorBeat();
+    Beat* getOrCreateCursorBeat(bool& outCreated);
     bool hitTestPoint(float mx, float my, int& outMeasure, int& outBeat, int& outString) const;
     void getNormalizedSelection(BeatAddress& outStart, BeatAddress& outEnd) const;
     bool isBeatSelected(int measureIdx, int beatIdx) const;
@@ -155,11 +185,44 @@ private:
                      float tabTopY, float stringSpacing, float tabHeight);
     void drawRhythmStemsAndBeams(juce::Graphics& g, const Measure& meas, const MeasureLayout& ml,
                                  float tabBottomY);
+    void drawVelocityLane(juce::Graphics& g, const SystemRow& sys, int sysIndex, const Track& track,
+                          float innerLeft, float clefMargin);
+    std::vector<VelocityStemHit> collectSystemVelocityStems(int sysIndex) const;
+    int findVelocityLaneSystemAt(float mx, float my) const;
+    bool hitTestVelocityStem(float mx, float my, VelocityStemHit& outHit, float maxHorizDistPx = 14.0f) const;
+    int velocityFromLaneY(float my, const SystemRow& sys) const;
+    void showVelocityLaneContextMenu(int sysIdx, const VelocityStemHit* clickedStem, juce::Point<int> screenPos);
 
     Song* song = nullptr;
     CursorPos cursor;
     bool showStandardNotation = true;
+    bool showVelocityLane = true;
     float zoom = 1.0f;
+
+    // Inline Velocity Lane interactive hover / drag-brush & group-selection state
+    struct VelGroupEntry {
+        int measureIndex = 0;
+        int beatIndex = 0;
+        int stringIndex = 0;
+        int initialVelocity = 90;
+    };
+    bool hasHoveredVel = false;
+    int hoveredVelM = -1;
+    int hoveredVelB = -1;
+    int hoveredVelStr = -1;
+    bool isDraggingVelocity = false;
+    bool velDragGroupMode = false;
+    bool velDragLockedSingle = false;
+    bool velDragDirty = false;
+    int velDragSystemIdx = -1;
+    int velDragM = -1;
+    int velDragB = -1;
+    int velDragStr = -1;
+    float velDragLastX = 0.0f;
+    int velDragLastVel = 90;
+    int velDragGroupAnchorVel = 90;
+    int velDragGroupDelta = 0;
+    std::vector<VelGroupEntry> velDragGroupEntries;
 
     int playheadMeasure = 0;
     int playheadBeat = 0;

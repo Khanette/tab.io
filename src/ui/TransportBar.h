@@ -18,6 +18,8 @@ enum class TransportIcon {
     StaffTab,
     ExportWav,
     AiFill,
+    AiRiff,
+    AiStrum,
     ImportPdf,
     VstScanner,
     AudioSettings
@@ -57,6 +59,7 @@ public:
     void setTimeSignature(int num, int den);
     void setMasterLevel(float level);
     void setLoopState(bool enabled);
+    void setShowNotation(bool show);
     void applyLanguage();
 
     bool isAuditionEnabled() const { return auditionBtn.getToggleState(); }
@@ -76,6 +79,8 @@ public:
     std::function<void()> onOpenPdfImageImport;
     std::function<void()> onExportWav;
     std::function<void()> onAiFill;
+    std::function<void()> onAiRiff;
+    std::function<void()> onAiStrum;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -96,7 +101,9 @@ private:
     TransportIconButton notationBtn { "StaffTab",  TransportIcon::StaffTab,      {},    theme::accentBlue };
     juce::Slider zoomSlider;
 
-    TransportIconButton aiFillBtn   { "AI",        TransportIcon::AiFill,        "AI",  juce::Colour(0xff8b5cf6) };
+    TransportIconButton aiRiffBtn   { "RIFF",      TransportIcon::AiRiff,        "RIFF",  juce::Colour(0xff0d9488) };
+    TransportIconButton aiStrumBtn  { "STRUM",     TransportIcon::AiStrum,       "STRUM", juce::Colour(0xffd97706) };
+    TransportIconButton aiFillBtn   { "AI",        TransportIcon::AiFill,        "AI",    juce::Colour(0xff8b5cf6) };
     TransportIconButton wavBtn      { "WAV",       TransportIcon::ExportWav,     "WAV", theme::accentBlue };
     TransportIconButton pdfImgBtn   { "PDF",       TransportIcon::ImportPdf,     "PDF", theme::accentCyan };
     TransportIconButton vstMgrBtn   { "VST",       TransportIcon::VstScanner,    "VST", theme::accentAmber };

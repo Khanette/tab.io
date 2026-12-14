@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 #include <juce_graphics/juce_graphics.h>
 #include <vector>
+#include <map>
 #include <string>
 #include <cmath>
 #include <algorithm>
@@ -31,10 +32,18 @@ enum class Dynamic : int {
 
 enum class BendType : int {
     None = 0,
-    Bend,
-    BendRelease,
-    PreBend,
-    PreBendRelease
+    Bend = 1,
+    BendRelease = 2,
+    PreBend = 3,
+    PreBendRelease = 4,
+    BendReleaseBend = 5,
+    Hold = 6
+};
+
+struct BendPoint {
+    float position = 0.0f;  // 0.0 .. 1.0 along note duration
+    float semitones = 0.0f; // 0.0 .. 6.0 semitones (0.5 = 1/4 step, 1.0 = 1/2 step, 2.0 = Full, 4.0 = 2 steps, 6.0 = 3 steps)
+    bool vibrato = false;   // Expressive finger vibrato on/after this point
 };
 
 enum class SlideType : int {
@@ -129,13 +138,35 @@ struct Note {
     bool isHammerOnPullOff = false;
     bool isStaccato = false;
     BendType bendType = BendType::None;
-    float bendSemitones = 0.0f; // e.g., 1.0 = half step, 2.0 = full step
+    float bendSemitones = 0.0f; // Peak height in semitones (e.g., 0.5 = 1/4, 1.0 = 1/2, 2.0 = Full)
+    std::vector<BendPoint> bendPoints; // Custom Guitar Pro-style curve points (empty = auto realistic curve for bendType)
+    float bendCurveSmoothness = 0.65f; // 0.0 = linear ramp, 0.65 = natural S-curve finger push, 1.0 = lush slow blues push
+    bool bendVibratoOnPeak = false;    // Optional expressive micro-vibrato on sustained bend peak
     SlideType slideType = SlideType::None;
     HarmonicType harmonicType = HarmonicType::None;
     Dynamic dynamic = Dynamic::MF;
     int velocityOverride = -1;
     float humanizeTimingMs = 0.0f;      // Micro-timing offset in ms (negative = early/rushed, positive = laid-back)
     float humanizeDurationScale = 1.0f; // Micro-gate / sustain multiplier (1.0 = exact grid)
+    float swingShiftQuarters = 0.0f;    // Tempo-independent Swing timing offset in quarter notes (applied cleanly on top of humanize)
+    float swingGateScale = 1.0f;        // Swing groove gate multiplier (lengthens on-beat / tightens swung upbeat)
+    int swingVelocityDelta = 0;         // Optional groove velocity offset for swung upbeats (-24..+24)
+
+    bool hasBend() const {
+        if (bendType == BendType::None) return false;
+        if (!bendPoints.empty()) {
+            for (const auto& pt : bendPoints)
+                if (pt.semitones > 0.05f) return true;
+        }
+        return bendSemitones > 0.05f;
+    }
+
+    static std::vector<BendPoint> makeDefaultBendCurve(BendType type, float peakSemitones);
+    std::vector<BendPoint> getEffectiveBendPoints() const;
+    float evaluateBendSemitonesAt(float normPos, double elapsedSec = 0.0) const;
+    float computePeakBendSemitones() const;
+    static BendType inferBendTypeFromPoints(const std::vector<BendPoint>& pts);
+    static juce::String formatBendStepsLabel(float semitones);
 
     int computeVelocity() const {
         if (velocityOverride >= 1 && velocityOverride <= 127)
@@ -216,6 +247,8 @@ struct Measure {
     bool repeatEnd = false;
     int repeatCount = 2;
     juce::String markerText;
+    int swingSubdivision = 0;           // 0 = Straight, 8 = 8th-Note Swing, 16 = 16th-Note Swing (visual feel badge)
+    float swingRatioPct = 50.0f;        // 50.0% = straight .. 66.7% = triplet shuffle .. 75.0% = heavy dotted
     std::vector<Beat> beats;
 
     double getCapacityInQuarters() const {
@@ -248,6 +281,8 @@ struct ArticulationMap {
     bool useNativeLegatoHopo = true;      // Guaranteed MIDI overlap to trigger Evolution HO/PO
     bool useNativeLegatoSlide = true;     // Overlap + Slide KS instead of synthetic pitch-bend slide
     bool midiGuitarModePerString = false; // Route string 0..5 to MIDI channels 1..6 (Kontakt Omni + Evolution MIDI Guitar Mode)
+    bool mpeMode = false;                 // Full MPE Lower Zone: Master Ch 1 + per-note isolated Member Ch 2..16 + MCM RPN 0,6
+    bool sendPitchBendRangeRpn = true;    // Emit MIDI RPN 0,0 Pitch Bend Sensitivity so VSTs/MPE synths lock to bend range
     bool useSustainPedalForLetRing = true;// Send CC#64 for Let Ring passages
 
     // Velocity bands (1..127) used when useVelocityArticulationRanges == true
@@ -280,6 +315,20 @@ struct ArticulationMap {
     float hammerVelocityScale = 0.88f;
     int vibratoCC = 1;             // Mod Wheel (CC#1)
     int vibratoDepth = 74;
+
+    // Drum / Percussion MIDI Register Mapping (GM TAB note -> Outgoing VST MIDI note)
+    // Default = General MIDI (empty drumNoteMap = 1:1 identity)
+    juce::String drumMapPresetName = "General MIDI (Standard - Default)";
+    int drumMidiOctaveOffset = 0; // -1, 0, +1 octave shift for DAW/Kontakt compatibility
+    std::map<int, int> drumNoteMap;
+
+    int resolveDrumMidiNote(int gmNote) const {
+        int outNote = gmNote;
+        auto it = drumNoteMap.find(gmNote);
+        if (it != drumNoteMap.end())
+            outNote = it->second;
+        return std::clamp(outNote + drumMidiOctaveOffset * 12, 0, 127);
+    }
 
     int computeMidiVelocity(const Note& note, bool isHopoTarget, bool isPercussion) const;
     int resolveKeyswitch(const Note& note, bool isHopoTarget, bool isSlideOrigin) const;

@@ -119,21 +119,33 @@ void skipBend(BinReader& r, Note& note) {
     int32_t bendValue = r.readI32();
     int32_t numPoints = r.readI32();
     int32_t maxVal = bendValue;
+    std::vector<BendPoint> parsedPoints;
+    bool anyVib = false;
     for (int32_t i = 0; i < numPoints && !r.eof(); ++i) {
-        /* pos */ r.readI32();
-        int32_t val = r.readI32();
-        /* vibrato */ r.readU8();
+        int32_t pos = r.readI32(); // GP position 0..60
+        int32_t val = r.readI32(); // GP value: 100 = 1 full step (2 semitones), 25 = 1/4 step (0.5 st)
+        uint8_t vib = r.readU8();
         maxVal = std::max(maxVal, val);
+        BendPoint bp;
+        bp.position = std::clamp(static_cast<float>(pos) / 60.0f, 0.0f, 1.0f);
+        bp.semitones = std::clamp(static_cast<float>(val) / 50.0f, 0.0f, 6.0f);
+        bp.vibrato = (vib != 0);
+        if (bp.vibrato) anyVib = true;
+        parsedPoints.push_back(bp);
     }
     // GP value: 100 = 1 full step (2 semitones), 50 = half step (1 semitone)
     float semitones = static_cast<float>(maxVal) / 50.0f;
     if (semitones > 0.1f) {
-        note.bendSemitones = std::clamp(semitones, 0.5f, 4.0f);
+        note.bendSemitones = std::clamp(semitones, 0.25f, 6.0f);
+        note.bendVibratoOnPeak = anyVib;
+        if (parsedPoints.size() >= 2)
+            note.bendPoints = std::move(parsedPoints);
         switch (bendType) {
             case 2: note.bendType = BendType::BendRelease; break;
+            case 3: note.bendType = BendType::BendReleaseBend; break;
             case 4: note.bendType = BendType::PreBend; break;
             case 5: note.bendType = BendType::PreBendRelease; break;
-            default: note.bendType = BendType::Bend; break;
+            default: note.bendType = !note.bendPoints.empty() ? Note::inferBendTypeFromPoints(note.bendPoints) : BendType::Bend; break;
         }
     }
 }
@@ -154,13 +166,13 @@ void skipChordDiagram(BinReader& r, int majorVer) {
             for (int i = 0; i < 6; ++i) r.readI32();
             r.skip(36);
         } else {
-            // GP4 / GP5 new chord diagram format
+            // GP4 / GP5 new chord diagram format (16 barres + 7 omissions + 1 blank = 24 bytes, then 7 fingering + 1 show)
             r.skip(16);
             r.readByteSizeString(21);
             r.skip(4);
             r.readI32(); // firstFret
             for (int i = 0; i < 7; ++i) r.readI32();
-            r.skip(32); // barres
+            r.skip(24); // barres (16) + omissions (7) + blank (1)
             r.skip(7);  // fingering
             r.skip(1);  // show fingering
         }
@@ -608,8 +620,9 @@ bool GuitarProImporter::importGpBinary(const juce::MemoryBlock& data, Song& outS
 
     // Measures x Tracks data
     for (int m = 0; m < measureCount && !r.eof(); ++m) {
-        for (int t = 0; t < trackCount && !r.eof(); ++t) {
+        for (int t = 0; t < trackCount && t < static_cast<int>(song.tracks.size()) && !r.eof(); ++t) {
             auto& track = song.tracks[static_cast<size_t>(t)];
+            if (m >= static_cast<int>(track.measures.size())) continue;
             auto& meas = track.measures[static_cast<size_t>(m)];
             const auto& hdr = headers[static_cast<size_t>(m)];
             meas.timeSigNumerator = hdr.num;
@@ -632,6 +645,18 @@ bool GuitarProImporter::importGpBinary(const juce::MemoryBlock& data, Song& outS
             }
             if (majorVer >= 5)
                 r.readU8(); // line break
+        }
+    }
+
+    if (song.tracks.empty()) {
+        errorOut = "Guitar Pro dosyasinda kanal bulunamadi.";
+        return false;
+    }
+
+    for (auto& tr : song.tracks) {
+        for (auto& meas : tr.measures) {
+            if (meas.beats.empty())
+                meas.normalizeToCapacity();
         }
     }
 
@@ -711,9 +736,10 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
             auto timeStr = mb->getChildElementAllSubText("Time", "4/4");
             info.num = std::max(1, timeStr.upToFirstOccurrenceOf("/", false, false).getIntValue());
             info.den = std::max(1, timeStr.fromFirstOccurrenceOf("/", false, false).getIntValue());
-            auto barsStr = mb->getChildElementAllSubText("Bars", "");
+            auto barsStr = mb->getChildElementAllSubText("Bars", "").trim();
             juce::StringArray tokens;
             tokens.addTokens(barsStr, " \t\r\n", "");
+            tokens.removeEmptyStrings(true);
             for (const auto& tok : tokens)
                 info.barIds.push_back(tok.getIntValue());
             masterBars.push_back(std::move(info));
@@ -733,32 +759,48 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
     if (auto* tracksEl = root->getChildByName("Tracks")) {
         int tIdx = 0;
         for (auto* trEl : tracksEl->getChildWithTagNameIterator("Track")) {
-            Track track = Track::createGuitar6String(trEl->getChildElementAllSubText("Name", "Track " + juce::String(tIdx + 1)));
-            track.midiChannel = std::clamp(tIdx + 1, 1, 16);
+            bool isDrumTrack = false;
+            if (auto* instSet = trEl->getChildByName("InstrumentSet")) {
+                auto instType = instSet->getChildElementAllSubText("Type", "").toLowerCase();
+                if (instType.contains("drum") || instType.contains("percussion"))
+                    isDrumTrack = true;
+            }
+            if (auto* midiConn = trEl->getChildByName("MidiConnection")) {
+                int pCh = midiConn->getChildElementAllSubText("PrimaryChannel", "0").getIntValue();
+                if (pCh == 9) isDrumTrack = true; // 0-based MIDI Ch 10
+            }
+
+            auto trName = trEl->getChildElementAllSubText("Name", "Track " + juce::String(tIdx + 1));
+            Track track = isDrumTrack ? Track::createDrums(trName) : Track::createGuitar6String(trName);
+            if (!isDrumTrack)
+                track.midiChannel = std::clamp(tIdx + 1 == 10 ? 11 : tIdx + 1, 1, 16);
 
             // Tuning from Properties -> Property[name="Tuning"] -> Pitches
-            if (auto* staves = trEl->getChildByName("Staves")) {
-                if (auto* staff = staves->getChildByName("Staff")) {
-                    if (auto* props = staff->getChildByName("Properties")) {
-                        for (auto* prop : props->getChildWithTagNameIterator("Property")) {
-                            if (prop->getStringAttribute("name") == "Tuning") {
-                                auto pitches = prop->getChildElementAllSubText("Pitches", "");
-                                juce::StringArray nums;
-                                nums.addTokens(pitches, " ", "");
-                                if (nums.size() >= 4) {
-                                    track.stringTuning.clear();
-                                    // GPIF lists lowest to highest string; Notate stores highest (0) to lowest
-                                    for (int i = nums.size() - 1; i >= 0; --i)
-                                        track.stringTuning.push_back(nums[i].getIntValue());
+            if (!isDrumTrack) {
+                if (auto* staves = trEl->getChildByName("Staves")) {
+                    if (auto* staff = staves->getChildByName("Staff")) {
+                        if (auto* props = staff->getChildByName("Properties")) {
+                            for (auto* prop : props->getChildWithTagNameIterator("Property")) {
+                                if (prop->getStringAttribute("name") == "Tuning") {
+                                    auto pitches = prop->getChildElementAllSubText("Pitches", "").trim();
+                                    juce::StringArray nums;
+                                    nums.addTokens(pitches, " \t\r\n", "");
+                                    nums.removeEmptyStrings(true);
+                                    if (nums.size() >= 4) {
+                                        track.stringTuning.clear();
+                                        // GPIF lists lowest to highest string; Notate stores highest (0) to lowest
+                                        for (int i = nums.size() - 1; i >= 0; --i)
+                                            track.stringTuning.push_back(nums[i].getIntValue());
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (!track.stringTuning.empty() && track.stringTuning.back() <= 34)
-                track.clef = ClefType::Bass;
+                if (!track.stringTuning.empty() && track.stringTuning.back() <= 34)
+                    track.clef = ClefType::Bass;
+            }
 
             for (const auto& mb : masterBars) {
                 Measure meas;
@@ -768,13 +810,14 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
                 if (tIdx < static_cast<int>(mb.barIds.size())) {
                     auto barIt = barsMap.find(mb.barIds[static_cast<size_t>(tIdx)]);
                     if (barIt != barsMap.end()) {
-                        auto voicesStr = barIt->second->getChildElementAllSubText("Voices", "");
-                        int firstVoiceId = voicesStr.upToFirstOccurrenceOf(" ", false, false).getIntValue();
+                        auto voicesStr = barIt->second->getChildElementAllSubText("Voices", "").trim();
+                        int firstVoiceId = voicesStr.isNotEmpty() ? voicesStr.upToFirstOccurrenceOf(" ", false, false).getIntValue() : -1;
                         auto voiceIt = voicesMap.find(firstVoiceId);
                         if (voiceIt != voicesMap.end()) {
-                            auto beatsStr = voiceIt->second->getChildElementAllSubText("Beats", "");
+                            auto beatsStr = voiceIt->second->getChildElementAllSubText("Beats", "").trim();
                             juce::StringArray bToks;
                             bToks.addTokens(beatsStr, " \t\r\n", "");
+                            bToks.removeEmptyStrings(true);
                             for (const auto& bt : bToks) {
                                 auto bIt = beatsMap.find(bt.getIntValue());
                                 if (bIt == beatsMap.end()) continue;
@@ -794,9 +837,10 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
                                     }
                                 }
 
-                                auto notesStr = beatEl->getChildElementAllSubText("Notes", "");
+                                auto notesStr = beatEl->getChildElementAllSubText("Notes", "").trim();
                                 juce::StringArray nToks;
                                 nToks.addTokens(notesStr, " \t\r\n", "");
+                                nToks.removeEmptyStrings(true);
                                 for (const auto& nt : nToks) {
                                     auto nIt = notesMap.find(nt.getIntValue());
                                     if (nIt == notesMap.end()) continue;
@@ -804,11 +848,13 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
 
                                     Note n;
                                     int gpString = 0;
+                                    int gpMidi = -1;
                                     if (auto* props = noteEl->getChildByName("Properties")) {
                                         for (auto* p : props->getChildWithTagNameIterator("Property")) {
                                             auto pname = p->getStringAttribute("name");
                                             if (pname == "String") gpString = p->getChildElementAllSubText("String", "0").getIntValue();
                                             else if (pname == "Fret") n.fret = p->getChildElementAllSubText("Fret", "0").getIntValue();
+                                            else if (pname == "Midi") gpMidi = p->getChildElementAllSubText("Midi", "-1").getIntValue();
                                             else if (pname == "PalmMuted") n.isPalmMute = true;
                                             else if (pname == "Muted") n.isDead = true;
                                             else if (pname == "HopoOrigin") n.isHammerOnPullOff = true;
@@ -830,10 +876,33 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
                                     if (noteEl->getChildByName("LetRing") != nullptr)
                                         n.isLetRing = true;
 
-                                    // GPIF string 0 is lowest string; invert to Notate (0 = highest)
-                                    n.stringIndex = std::clamp(track.getStringCount() - 1 - gpString, 0, track.getStringCount() - 1);
-                                    beat.notes.push_back(n);
+                                    if (track.isPercussion) {
+                                        int gm = (gpMidi >= 27 && gpMidi <= 87) ? gpMidi : std::clamp(n.fret, 27, 87);
+                                        int lane = 3;
+                                        if (gm == 35 || gm == 36) lane = 5;
+                                        else if (gm == 42 || gm == 44 || gm == 46) lane = 1;
+                                        else if (gm == 37 || gm == 38 || gm == 39 || gm == 40) lane = 3;
+                                        else if (gm == 41 || gm == 43 || gm == 45) lane = 4;
+                                        else if (gm == 47 || gm == 48 || gm == 50) lane = 2;
+                                        else if (gm >= 49) lane = 0;
+                                        for (int attempt = 0; attempt < track.getStringCount(); ++attempt) {
+                                            int cand = (lane + attempt) % track.getStringCount();
+                                            if (beat.findNoteOnString(cand) == nullptr) { lane = cand; break; }
+                                        }
+                                        n.stringIndex = lane;
+                                        n.fret = gm;
+                                    } else {
+                                        // GPIF string 0 is lowest string; invert to Notate (0 = highest)
+                                        n.stringIndex = std::clamp(track.getStringCount() - 1 - gpString, 0, track.getStringCount() - 1);
+                                    }
+                                    // Avoid duplicate notes on the same string
+                                    if (beat.findNoteOnString(n.stringIndex) == nullptr)
+                                        beat.notes.push_back(n);
                                 }
+
+                                std::sort(beat.notes.begin(), beat.notes.end(), [](const Note& a, const Note& b) {
+                                    return a.stringIndex < b.stringIndex;
+                                });
 
                                 if (beat.notes.empty())
                                     beat.isRest = true;
@@ -842,10 +911,8 @@ bool GuitarProImporter::importGp7Zip(const juce::File& file, Song& outSong, juce
                         }
                     }
                 }
-                if (meas.beats.empty()) {
-                    Beat rest; rest.isRest = true; rest.duration = Duration::Whole;
-                    meas.beats.push_back(rest);
-                }
+                if (meas.beats.empty())
+                    meas.normalizeToCapacity();
                 track.measures.push_back(std::move(meas));
             }
 

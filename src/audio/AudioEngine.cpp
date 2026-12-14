@@ -12,6 +12,36 @@ static int semitonesToPitchWheel(float semitones, int bendRange) {
     return std::clamp(static_cast<int>(std::round(8192.0f + norm * 8191.0f)), 0, 16383);
 }
 
+// Emits standard MIDI RPN 0,0 (Pitch Bend Sensitivity) so RPN-aware VSTs & MPE synths lock to exact bend range
+template <typename EmitFn>
+static void emitPitchBendRangeRpn(EmitFn&& emit, int ch, int bendRangeSemitones) {
+    int c = std::clamp(ch, 1, 16);
+    int r = std::clamp(bendRangeSemitones, 1, 48);
+    emit(juce::MidiMessage::controllerEvent(c, 101, 0));   // RPN MSB = 0
+    emit(juce::MidiMessage::controllerEvent(c, 100, 0));   // RPN LSB = 0 (Pitch Bend Range)
+    emit(juce::MidiMessage::controllerEvent(c, 6, r));     // Data Entry MSB = semitones
+    emit(juce::MidiMessage::controllerEvent(c, 38, 0));    // Data Entry LSB = 0 cents
+    emit(juce::MidiMessage::controllerEvent(c, 101, 127)); // RPN Null MSB
+    emit(juce::MidiMessage::controllerEvent(c, 100, 127)); // RPN Null LSB
+}
+
+// Emits MPE Configuration Message (MCM: RPN 0,6 on Master Ch 1) for Lower Zone (Member Ch 2..16)
+template <typename EmitFn>
+static void emitMpeLowerZoneInit(EmitFn&& emit, int memberCount, int memberBendRange) {
+    int nMembers = std::clamp(memberCount, 1, 15);
+    // MCM on Master Channel 1: RPN 0,6 with MSB = number of member channels
+    emit(juce::MidiMessage::controllerEvent(1, 101, 0));
+    emit(juce::MidiMessage::controllerEvent(1, 100, 6));
+    emit(juce::MidiMessage::controllerEvent(1, 6, nMembers));
+    emit(juce::MidiMessage::controllerEvent(1, 38, 0));
+    emit(juce::MidiMessage::controllerEvent(1, 101, 127));
+    emit(juce::MidiMessage::controllerEvent(1, 100, 127));
+    // Master Ch 1 bend range = 2 semitones; Member Channels 2..16 = configured bend range
+    emitPitchBendRangeRpn(emit, 1, 2);
+    for (int mc = 2; mc <= 1 + nMembers; ++mc)
+        emitPitchBendRangeRpn(emit, mc, memberBendRange);
+}
+
 AudioEngine::AudioEngine() {
     graph = std::make_unique<juce::AudioProcessorGraph>();
     graph->setPlayHead(this);
@@ -118,10 +148,12 @@ void AudioEngine::rebuildTrackConnections(TrackChain& chain) {
 
 void AudioEngine::syncTracksWithSong(const Song& song) {
     const juce::ScopedLock sl(deviceManager.getAudioCallbackLock());
+    {
+        const juce::SpinLock::ScopedLockType asl(auditionLock);
+        pendingAudition.clear();
+    }
 
-    // Remove excess tracks
-    while (trackChains.size() > song.tracks.size()) {
-        auto& chain = trackChains.back();
+    auto destroyChain = [&](TrackChain& chain) {
         if (chain.instrumentNode) {
             vstManager.closePluginWindow(chain.instrumentNode->getProcessor());
             graph->removeNode(chain.instrumentNode->nodeID);
@@ -134,12 +166,11 @@ void AudioEngine::syncTracksWithSong(const Song& song) {
         }
         if (chain.midiInjectorNode) graph->removeNode(chain.midiInjectorNode->nodeID);
         if (chain.mixerNode) graph->removeNode(chain.mixerNode->nodeID);
-        trackChains.pop_back();
-    }
+    };
 
-    // Add missing track chains
-    while (trackChains.size() < song.tracks.size()) {
+    auto createChain = [&](const juce::String& id) {
         TrackChain chain;
+        chain.trackId = id;
         auto midiProc = std::make_unique<TrackMidiInjectorProcessor>();
         chain.midiInjector = midiProc.get();
         chain.midiInjectorNode = graph->addNode(std::move(midiProc));
@@ -149,9 +180,53 @@ void AudioEngine::syncTracksWithSong(const Song& song) {
         chain.mixerNode = graph->addNode(std::move(mixProc));
 
         rebuildTrackConnections(chain);
-        trackChains.push_back(std::move(chain));
+        return chain;
+    };
+
+    // Match existing live chains by Track::id first so reorder / undo / duplicate / delete preserve VSTs!
+    std::vector<bool> usedOld(trackChains.size(), false);
+    std::vector<TrackChain> nextChains;
+    nextChains.reserve(song.tracks.size());
+
+    // First pass: exact Track::id matches
+    std::vector<int> matchedOldIdx(song.tracks.size(), -1);
+    for (size_t i = 0; i < song.tracks.size(); ++i) {
+        const auto& tid = song.tracks[i].id;
+        if (tid.isEmpty()) continue;
+        for (size_t j = 0; j < trackChains.size(); ++j) {
+            if (!usedOld[j] && trackChains[j].trackId == tid) {
+                matchedOldIdx[i] = static_cast<int>(j);
+                usedOld[j] = true;
+                break;
+            }
+        }
     }
 
+    // Second pass: if an existing chain had no trackId yet (fresh boot), match by index
+    for (size_t i = 0; i < song.tracks.size(); ++i) {
+        if (matchedOldIdx[i] >= 0) continue;
+        if (i < trackChains.size() && !usedOld[i] && trackChains[i].trackId.isEmpty()) {
+            matchedOldIdx[i] = static_cast<int>(i);
+            usedOld[i] = true;
+        }
+    }
+
+    for (size_t i = 0; i < song.tracks.size(); ++i) {
+        if (matchedOldIdx[i] >= 0) {
+            auto ch = std::move(trackChains[static_cast<size_t>(matchedOldIdx[i])]);
+            ch.trackId = song.tracks[i].id;
+            nextChains.push_back(std::move(ch));
+        } else {
+            nextChains.push_back(createChain(song.tracks[i].id));
+        }
+    }
+
+    for (size_t j = 0; j < trackChains.size(); ++j) {
+        if (!usedOld[j])
+            destroyChain(trackChains[j]);
+    }
+
+    trackChains = std::move(nextChains);
     perTrackMidiBuffers.resize(trackChains.size());
     updateMixerParams(song);
     updateTimeline(song);
@@ -159,6 +234,10 @@ void AudioEngine::syncTracksWithSong(const Song& song) {
 
 void AudioEngine::removeTrackChain(int trackIndex) {
     const juce::ScopedLock sl(deviceManager.getAudioCallbackLock());
+    {
+        const juce::SpinLock::ScopedLockType asl(auditionLock);
+        pendingAudition.clear();
+    }
     if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()))
         return;
 
@@ -178,16 +257,22 @@ void AudioEngine::removeTrackChain(int trackIndex) {
 
     trackChains.erase(trackChains.begin() + trackIndex);
     perTrackMidiBuffers.resize(trackChains.size());
+    pendingAllNotesOff.store(true, std::memory_order_relaxed);
 }
 
 void AudioEngine::moveTrackChain(int fromIndex, int toIndex) {
     const juce::ScopedLock sl(deviceManager.getAudioCallbackLock());
+    {
+        const juce::SpinLock::ScopedLockType asl(auditionLock);
+        pendingAudition.clear();
+    }
     int n = static_cast<int>(trackChains.size());
     if (fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
         return;
     auto moved = std::move(trackChains[static_cast<size_t>(fromIndex)]);
     trackChains.erase(trackChains.begin() + fromIndex);
     trackChains.insert(trackChains.begin() + toIndex, std::move(moved));
+    pendingAllNotesOff.store(true, std::memory_order_relaxed);
 }
 
 void AudioEngine::updateMixerParams(const Song& song) {
@@ -232,12 +317,18 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
             const auto& refM = song.tracks.front().measures[static_cast<size_t>(m)];
             span.timeSigNum = refM.timeSigNumerator;
             span.timeSigDen = refM.timeSigDenominator;
-            span.lengthQuarters = std::max(0.5, std::max(refM.getCapacityInQuarters(), refM.getUsedQuarters()));
+            double maxLen = std::max(refM.getCapacityInQuarters(), refM.getUsedQuarters());
+            for (const auto& tr : song.tracks) {
+                if (m < static_cast<int>(tr.measures.size()))
+                    maxLen = std::max(maxLen, tr.measures[static_cast<size_t>(m)].getUsedQuarters());
+            }
+            span.lengthQuarters = std::max(0.5, maxLen);
         } else {
             span.lengthQuarters = 4.0;
         }
-        tl->measures.push_back(span);
-        runningQ += span.lengthQuarters;
+        span.perTrackBeatSpans.resize(song.tracks.size());
+        tl->measures.push_back(std::move(span));
+        runningQ += tl->measures.back().lengthQuarters;
     }
     tl->totalQuarters = std::max(4.0, runningQ);
 
@@ -249,7 +340,32 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
         auto& events = tl->trackEvents[tIdx];
         const auto& art = track.articulation;
 
-        int lastKeyswitchSent = -999;
+        std::array<int, 16> lastKeyswitchSent;
+        lastKeyswitchSent.fill(-999);
+        std::array<double, 16> mpeChFreeAtQ;
+        mpeChFreeAtQ.fill(-10.0);
+
+        // Emit MPE Lower Zone Configuration (MCM) & Pitch Bend Sensitivity (RPN 0,0) at timeline start
+        if (!track.isPercussion) {
+            if (art.mpeMode) {
+                emitMpeLowerZoneInit([&](const juce::MidiMessage& msg) {
+                    events.push_back({ 0.0, msg, -10 });
+                }, 15, art.pitchBendRangeSemitones);
+            } else if (art.sendPitchBendRangeRpn) {
+                if (art.midiGuitarModePerString) {
+                    int nStr = std::clamp(track.getStringCount(), 1, 16);
+                    for (int sCh = 1; sCh <= nStr; ++sCh) {
+                        emitPitchBendRangeRpn([&](const juce::MidiMessage& msg) {
+                            events.push_back({ 0.0, msg, -9 });
+                        }, sCh, art.pitchBendRangeSemitones);
+                    }
+                } else {
+                    emitPitchBendRangeRpn([&](const juce::MidiMessage& msg) {
+                        events.push_back({ 0.0, msg, -9 });
+                    }, baseCh, art.pitchBendRangeSemitones);
+                }
+            }
+        }
 
         for (int mIdx = 0; mIdx < numMeasures && mIdx < static_cast<int>(track.measures.size()); ++mIdx) {
             const auto& meas = track.measures[static_cast<size_t>(mIdx)];
@@ -258,13 +374,16 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
 
             if (tIdx == 0)
                 tl->measures[static_cast<size_t>(mIdx)].beatStarts.clear();
+            auto& trackSpans = tl->measures[static_cast<size_t>(mIdx)].perTrackBeatSpans[tIdx];
+            trackSpans.clear();
+            trackSpans.reserve(meas.beats.size());
 
             for (size_t bIdx = 0; bIdx < meas.beats.size(); ++bIdx) {
                 const auto& beat = meas.beats[bIdx];
+                double beatLenQ = beat.getQuarterLength();
                 if (tIdx == 0)
                     tl->measures[static_cast<size_t>(mIdx)].beatStarts.push_back(beatQ);
-
-                double beatLenQ = beat.getQuarterLength();
+                trackSpans.push_back({ beatQ, beatQ + beatLenQ });
 
                 if (!beat.isRest) {
                     // Helpers to navigate across measure boundaries (skipping empty measures safely)
@@ -338,19 +457,41 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                         if (note.isTied)
                             continue;
 
-                        // Per-string channel routing for Orange Tree Samples MIDI Guitar Mode (Ch 1 = string 0 .. Ch 6 = string 5)
-                        int ch = (!track.isPercussion && art.midiGuitarModePerString)
-                            ? std::clamp(note.stringIndex + 1, 1, 16)
-                            : baseCh;
-
                         double strumOffset = (noteCount > 1 && !track.isPercussion) ? (nOrder * perStringStepQ) : 0.0;
                         double measBpm = std::clamp(song.getMeasureTempo(mIdx), 20.0, 360.0);
                         double humanTimingQ = static_cast<double>(note.humanizeTimingMs) * (measBpm / 60000.0);
-                        double noteStartQ = std::clamp(beatQ + strumOffset + humanTimingQ, 0.0, std::max(0.0, tl->totalQuarters - 0.02));
+                        double swingShiftQ = static_cast<double>(note.swingShiftQuarters);
+                        double noteStartQ = std::clamp(beatQ + strumOffset + humanTimingQ + swingShiftQ, 0.0, std::max(0.0, tl->totalQuarters - 0.02));
 
-                        int midiNote = track.getMidiNoteFor(note.stringIndex, note.fret);
-                        if (!track.isPercussion)
-                            midiNote = std::clamp(midiNote + art.midiOctaveOffset * 12, 0, 127);
+                        // Channel routing:
+                        // 1) Full MPE Mode: dynamically allocate isolated Member Channel 2..16 per active note
+                        // 2) Per-String MIDI Guitar Mode: Ch 1..6 (Kontakt Omni / Orange Tree Evolution)
+                        // 3) Standard Mode: track's base MIDI channel
+                        int ch = baseCh;
+                        if (!track.isPercussion) {
+                            if (art.mpeMode) {
+                                int chosenCh = 2;
+                                double earliestFree = 1e18;
+                                for (int mc = 2; mc <= 16; ++mc) {
+                                    double freeAt = mpeChFreeAtQ[static_cast<size_t>(mc - 1)];
+                                    if (freeAt <= noteStartQ - 0.15) {
+                                        chosenCh = mc;
+                                        break;
+                                    }
+                                    if (freeAt < earliestFree) {
+                                        earliestFree = freeAt;
+                                        chosenCh = mc;
+                                    }
+                                }
+                                ch = chosenCh;
+                            } else if (art.midiGuitarModePerString) {
+                                ch = std::clamp(note.stringIndex + 1, 1, 16);
+                            }
+                        }
+
+                        int midiNote = track.isPercussion
+                            ? art.resolveDrumMidiNote(note.fret)
+                            : std::clamp(track.getMidiNoteFor(note.stringIndex, note.fret) + art.midiOctaveOffset * 12, 0, 127);
 
                         if (note.harmonicType == HarmonicType::Natural && !track.isPercussion && art.harmonicKeyswitch < 0) {
                             if (note.fret == 12) midiNote = std::clamp(track.getMidiNoteFor(note.stringIndex, 12) + art.midiOctaveOffset * 12, 0, 127);
@@ -368,6 +509,17 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
 
                         // Velocity computation (respects Orange Tree Evolution velocity articulation ranges!)
                         int vel = art.computeMidiVelocity(note, isHopoTarget, track.isPercussion);
+                        // Apply optional Swing groove velocity accent without crossing out of the active velocity articulation band
+                        if (note.swingVelocityDelta != 0) {
+                            int minSafe = 1, maxSafe = 127;
+                            if (art.useVelocityArticulationRanges && !track.isPercussion) {
+                                if (note.isDead) { minSafe = art.deadNoteVelMin; maxSafe = art.deadNoteVelMax; }
+                                else if (note.isPalmMute) { minSafe = art.palmMuteVelMin; maxSafe = art.palmMuteVelMax; }
+                                else if (note.harmonicType == HarmonicType::Pinch) { minSafe = art.squealVelMin; maxSafe = art.squealVelMax; }
+                                else { minSafe = art.sustainVelMin; maxSafe = art.sustainVelMax; }
+                            }
+                            vel = std::clamp(vel + note.swingVelocityDelta, std::min(minSafe, maxSafe), std::max(minSafe, maxSafe));
+                        }
                         // Subtle upstrum humanization without ever crossing out of the active velocity articulation band
                         if (beat.upstroke && !track.isPercussion && noteCount > 1) {
                             int minSafe = note.isDead ? art.deadNoteVelMin
@@ -388,18 +540,30 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                         }
                         if (std::abs(note.humanizeDurationScale - 1.0f) > 0.005f)
                             gate = std::clamp(gate * static_cast<double>(note.humanizeDurationScale), 0.12, 1.85);
+                        if (std::abs(note.swingGateScale - 1.0f) > 0.005f)
+                            gate = std::clamp(gate * static_cast<double>(note.swingGateScale), 0.12, 1.85);
 
                         // Accumulate tied notes on the same string across beat AND measure boundaries
+                        struct TiedBendSegment {
+                            const Note* segNote = nullptr;
+                            double startQ = 0.0;
+                            double lenQ = 0.0;
+                        };
+                        std::vector<TiedBendSegment> tieSegments;
+                        tieSegments.push_back({ &note, beatQ, beatLenQ });
+
                         double totalLenQ = beatLenQ;
                         double tailBeatLenQ = beatLenQ;
                         const Note* tailNote = &note;
                         int tailM = mIdx;
                         size_t tailB = bIdx;
                         bool anyVibratoInChain = note.isVibrato;
+                        bool anyBendInChain = note.hasBend();
 
                         {
                             int cm = mIdx;
                             size_t cb = bIdx + 1;
+                            double segCursorQ = beatQ + beatLenQ;
                             while (cm < static_cast<int>(track.measures.size())) {
                                 const auto& cMeas = track.measures[static_cast<size_t>(cm)];
                                 if (cb >= cMeas.beats.size()) {
@@ -411,12 +575,15 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                                 const auto* tiedNext = cBeat.isRest ? nullptr : cBeat.findNoteOnString(note.stringIndex);
                                 if (tiedNext && tiedNext->isTied) {
                                     double cLen = cBeat.getQuarterLength();
+                                    tieSegments.push_back({ tiedNext, segCursorQ, cLen });
+                                    segCursorQ += cLen;
                                     totalLenQ += cLen;
                                     tailBeatLenQ = cLen;
                                     tailNote = tiedNext;
                                     tailM = cm;
                                     tailB = cb;
                                     if (tiedNext->isVibrato) anyVibratoInChain = true;
+                                    if (tiedNext->hasBend()) anyBendInChain = true;
                                     ++cb;
                                 } else {
                                     break;
@@ -432,7 +599,8 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                         bool effectiveHopoOut = tailNote->isHammerOnPullOff || note.isHammerOnPullOff;
                         SlideType effectiveSlideOut = (tailNote->slideType != SlideType::None) ? tailNote->slideType : note.slideType;
 
-                        double targetEndQ = beatQ + totalLenQ * gate;
+                        double swingAnchorQ = beatQ + swingShiftQ;
+                        double targetEndQ = swingAnchorQ + totalLenQ * gate;
                         if (!note.isDead && !note.isPalmMute && !note.isStaccato && !note.isLetRing && totalLenQ > beatLenQ) {
                             // Keep multi-beat / cross-measure ties sustaining cleanly right up to the end of the tie chain
                             targetEndQ = beatQ + std::max(totalLenQ * gate, totalLenQ - 0.06);
@@ -440,13 +608,13 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                         double noteEndQ = std::min(tl->totalQuarters, std::max(noteStartQ + 0.05, targetEndQ));
                         double noteDurQ = std::max(0.05, noteEndQ - noteStartQ);
 
-                        // Guaranteed Legato Overlap for HO/PO & Legato Slide (works seamlessly across barlines & after tie chains!)
+                        // Guaranteed Legato Overlap for HO/PO & Legato Slide (works seamlessly across barlines, tie chains & swung notes!)
                         bool needsLegatoOverlap = !track.isPercussion && hasNextTargetOnString && (
                             (effectiveHopoOut && art.useNativeLegatoHopo) ||
                             ((effectiveSlideOut == SlideType::LegatoSlide || effectiveSlideOut == SlideType::ShiftSlide) && art.useNativeLegatoSlide));
                         if (needsLegatoOverlap) {
-                            // Overlap origin note strictly past the next beat's NoteOn (~30ms at 120 BPM)
-                            noteEndQ = std::min(tl->totalQuarters, beatQ + totalLenQ + 0.06);
+                            double nextSwingQ = afterChainNextSameStr ? static_cast<double>(afterChainNextSameStr->swingShiftQuarters) : 0.0;
+                            noteEndQ = std::min(tl->totalQuarters, beatQ + totalLenQ + nextSwingQ + 0.06);
                             noteDurQ = std::max(0.05, noteEndQ - noteStartQ);
                         }
 
@@ -457,11 +625,11 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                                 double ksOffQ = std::min(tl->totalQuarters, noteStartQ + std::min(noteDurQ * 0.65, 0.14));
                                 events.push_back({ ksOnQ, juce::MidiMessage::noteOn(ch, desiredKs, static_cast<juce::uint8>(100)), 0 });
                                 events.push_back({ ksOffQ, juce::MidiMessage::noteOff(ch, desiredKs), 4 });
-                            } else if (desiredKs != lastKeyswitchSent) {
+                            } else if (desiredKs != lastKeyswitchSent[static_cast<size_t>(std::clamp(ch - 1, 0, 15))]) {
                                 double ksOnQ = std::max(0.0, noteStartQ - 0.015);
                                 events.push_back({ ksOnQ, juce::MidiMessage::noteOn(ch, desiredKs, static_cast<juce::uint8>(100)), 0 });
                                 events.push_back({ ksOnQ + 0.02, juce::MidiMessage::noteOff(ch, desiredKs), 1 });
-                                lastKeyswitchSent = desiredKs;
+                                lastKeyswitchSent[static_cast<size_t>(std::clamp(ch - 1, 0, 15))] = desiredKs;
                             }
                         }
 
@@ -471,45 +639,88 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                             events.push_back({ noteEndQ, juce::MidiMessage::controllerEvent(ch, 64, 0), 4 });
                         }
 
-                        // Reset pitch bend cleanly if no bend/slide active
-                        if (!track.isPercussion && note.bendType == BendType::None && effectiveSlideOut == SlideType::None && !isSlideTarget) {
-                            events.push_back({ noteStartQ, juce::MidiMessage::pitchWheel(ch, 8192), 1 });
+                        if (!track.isPercussion && art.mpeMode) {
+                            // Reserve MPE member channel through noteOff + natural release margin
+                            mpeChFreeAtQ[static_cast<size_t>(std::clamp(ch - 1, 0, 15))] = noteEndQ + 0.18;
                         }
 
-                        // Pre-bend sets pitch wheel right before Note On
-                        if (!track.isPercussion && (note.bendType == BendType::PreBend || note.bendType == BendType::PreBendRelease)) {
-                            int pb = semitonesToPitchWheel(note.bendSemitones, art.pitchBendRangeSemitones);
-                            events.push_back({ noteStartQ, juce::MidiMessage::pitchWheel(ch, pb), 1 });
+                        // Evaluate initial pitch bend state before NoteOn (clean 8192 for unbent notes, or exact pre-bend value!)
+                        float initialBendSemi = 0.0f;
+                        if (!track.isPercussion && anyBendInChain && note.hasBend()) {
+                            auto pts = note.getEffectiveBendPoints();
+                            if (!pts.empty())
+                                initialBendSemi = pts.front().semitones;
+                        }
+
+                        if (!track.isPercussion && !isSlideTarget) {
+                            int initPb = semitonesToPitchWheel(initialBendSemi, art.pitchBendRangeSemitones);
+                            double prePbQ = (initialBendSemi > 0.02f) ? std::max(0.0, noteStartQ - 0.004) : noteStartQ;
+                            events.push_back({ prePbQ, juce::MidiMessage::pitchWheel(ch, initPb), 1 });
+                            if (art.mpeMode) {
+                                // Initialize MPE per-note Timbre (CC#74) & Channel Pressure cleanly before NoteOn
+                                events.push_back({ prePbQ, juce::MidiMessage::controllerEvent(ch, 74, 64), 1 });
+                                events.push_back({ prePbQ, juce::MidiMessage::channelPressureChange(ch, 0), 1 });
+                            }
                         }
 
                         // Note On
                         events.push_back({ noteStartQ, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), 2 });
 
-                        // Expressive Pitch Bend curve
-                        if (!track.isPercussion && note.bendType != BendType::None && note.bendSemitones > 0.05f) {
-                            constexpr int steps = 16;
-                            for (int s = 0; s <= steps; ++s) {
-                                double frac = static_cast<double>(s) / steps;
-                                float semi = 0.0f;
-                                switch (note.bendType) {
-                                    case BendType::Bend:
-                                        semi = note.bendSemitones * static_cast<float>(std::min(1.0, frac * 2.2));
-                                        break;
-                                    case BendType::BendRelease:
-                                        semi = note.bendSemitones * static_cast<float>(frac < 0.5 ? (frac * 2.0) : ((1.0 - frac) * 2.0));
-                                        break;
-                                    case BendType::PreBend:
-                                        semi = note.bendSemitones;
-                                        break;
-                                    case BendType::PreBendRelease:
-                                        semi = note.bendSemitones * static_cast<float>(1.0 - frac);
-                                        break;
-                                    default: break;
+                        // High-Resolution Smooth Pitch Bend Curve (supports custom GP8 points, S-curve feel, peak vibrato, tied holds & MPE!)
+                        if (!track.isPercussion && anyBendInChain) {
+                            double noteDurSec = noteDurQ * (60.0 / std::max(20.0, measBpm));
+                            int steps = std::clamp(static_cast<int>(std::round(noteDurSec * 100.0)), 28, 240);
+                            int lastSentPb = semitonesToPitchWheel(initialBendSemi, art.pitchBendRangeSemitones);
+                            int lastSentTimbre = 64;
+                            int lastSentPressure = 0;
+
+                            // Pre-compute stitched bend value across the tie chain at any time tQ in [noteStartQ, noteEndQ]
+                            auto evalChainBend = [&](double tQ) -> float {
+                                float heldSemi = 0.0f;
+                                for (size_t si = 0; si < tieSegments.size(); ++si) {
+                                    const auto& seg = tieSegments[si];
+                                    double sStart = (si == 0) ? noteStartQ : seg.startQ;
+                                    double sEnd = (si + 1 < tieSegments.size()) ? tieSegments[si + 1].startQ : noteEndQ;
+                                    double sLen = std::max(0.001, sEnd - sStart);
+                                    if (tQ <= sEnd || si + 1 == tieSegments.size()) {
+                                        float norm = static_cast<float>(std::clamp((tQ - sStart) / sLen, 0.0, 1.0));
+                                        double elapsedSec = std::max(0.0, tQ - noteStartQ) * (60.0 / std::max(20.0, measBpm));
+                                        if (seg.segNote && seg.segNote->hasBend())
+                                            return seg.segNote->evaluateBendSemitonesAt(norm, elapsedSec);
+                                        return heldSemi;
+                                    }
+                                    if (seg.segNote && seg.segNote->hasBend())
+                                        heldSemi = seg.segNote->evaluateBendSemitonesAt(1.0f, 0.0);
                                 }
+                                return heldSemi;
+                            };
+
+                            for (int s = 1; s <= steps; ++s) {
+                                double frac = static_cast<double>(s) / static_cast<double>(steps);
+                                double tQ = noteStartQ + frac * (noteDurQ * 0.985);
+                                float semi = evalChainBend(tQ);
                                 int pb = semitonesToPitchWheel(semi, art.pitchBendRangeSemitones);
-                                events.push_back({ noteStartQ + frac * noteDurQ * 0.92, juce::MidiMessage::pitchWheel(ch, pb), 3 });
+                                if (pb != lastSentPb) {
+                                    events.push_back({ tQ, juce::MidiMessage::pitchWheel(ch, pb), 3 });
+                                    lastSentPb = pb;
+                                }
+                                // In MPE mode, also subtly modulate per-note Timbre (CC#74) & Pressure with string bend tension
+                                if (art.mpeMode && (s % 3 == 0 || s == steps)) {
+                                    float tension = std::clamp(semi / 2.5f, 0.0f, 1.0f);
+                                    int timbre = std::clamp(64 + static_cast<int>(std::round(tension * 26.0f)), 0, 127);
+                                    int press  = std::clamp(static_cast<int>(std::round(tension * 54.0f)), 0, 127);
+                                    if (timbre != lastSentTimbre) {
+                                        events.push_back({ tQ, juce::MidiMessage::controllerEvent(ch, 74, timbre), 3 });
+                                        lastSentTimbre = timbre;
+                                    }
+                                    if (press != lastSentPressure) {
+                                        events.push_back({ tQ, juce::MidiMessage::channelPressureChange(ch, press), 3 });
+                                        lastSentPressure = press;
+                                    }
+                                }
                             }
-                            events.push_back({ noteEndQ, juce::MidiMessage::pitchWheel(ch, 8192), 4 });
+                            // IMPORTANT: Do NOT snap pitchWheel back to 8192 before NoteOff — let the VST's natural release tail ring in tune!
+                            // The next unbent NoteOn on this channel cleanly resets pitchWheel to 8192 right before triggering.
                         }
 
                         // Synthetic Pitch-Bend Slide fallback (used when native legato slide KS isn't handling it, or for slide-out)
@@ -556,9 +767,15 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
             }
         }
 
+        // Quantize quarterPos to integer micro-quarters for a strict weak ordering comparator
+        // that is also consistent with std::lower_bound on quarterPos.
+        for (auto& ev : events)
+            ev.quarterPos = std::round(ev.quarterPos * 1e6) * 1e-6;
         std::stable_sort(events.begin(), events.end(), [](const TimedMidiEvent& a, const TimedMidiEvent& b) {
-            if (std::abs(a.quarterPos - b.quarterPos) > 1e-6)
-                return a.quarterPos < b.quarterPos;
+            const int64_t ka = std::llround(a.quarterPos * 1e6);
+            const int64_t kb = std::llround(b.quarterPos * 1e6);
+            if (ka != kb)
+                return ka < kb;
             return a.priority < b.priority;
         });
     }
@@ -646,6 +863,12 @@ void AudioEngine::setTrackInstrumentBypassed(int trackIndex, bool bypassed) {
     auto& chain = trackChains[static_cast<size_t>(trackIndex)];
     chain.instrumentBypassed = bypassed;
     rebuildTrackConnections(chain);
+}
+
+bool AudioEngine::isTrackInstrumentBypassed(int trackIndex) const {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()))
+        return false;
+    return trackChains[static_cast<size_t>(trackIndex)].instrumentBypassed;
 }
 
 void AudioEngine::openTrackInstrumentEditor(int trackIndex) {
@@ -761,6 +984,12 @@ void AudioEngine::setTrackFxBypassed(int trackIndex, int fxSlot, bool bypassed) 
     rebuildTrackConnections(chain);
 }
 
+bool AudioEngine::isTrackFxBypassed(int trackIndex, int fxSlot) const {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()) || fxSlot < 0 || fxSlot >= 4)
+        return false;
+    return trackChains[static_cast<size_t>(trackIndex)].fxBypassed[static_cast<size_t>(fxSlot)];
+}
+
 void AudioEngine::openTrackFxEditor(int trackIndex, int fxSlot) {
     if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()) || fxSlot < 0 || fxSlot >= 4)
         return;
@@ -821,19 +1050,33 @@ void AudioEngine::restorePluginsFromSong(const Song& song) {
         const auto& t = song.tracks[i];
         juce::String err;
         if (!t.instrumentPlugin.isEmpty()) {
-            juce::String id = t.instrumentPlugin.pluginIdentifier.isNotEmpty()
-                ? t.instrumentPlugin.pluginIdentifier
-                : t.instrumentPlugin.fileOrIdentifier;
-            if (loadTrackInstrumentById(static_cast<int>(i), id, t.instrumentPlugin.stateBase64, err))
+            bool loaded = false;
+            if (t.instrumentPlugin.pluginIdentifier.isNotEmpty())
+                loaded = loadTrackInstrumentById(static_cast<int>(i), t.instrumentPlugin.pluginIdentifier, t.instrumentPlugin.stateBase64, err);
+            if (!loaded && t.instrumentPlugin.fileOrIdentifier.isNotEmpty()
+                && t.instrumentPlugin.fileOrIdentifier != t.instrumentPlugin.pluginIdentifier)
+                loaded = loadTrackInstrumentById(static_cast<int>(i), t.instrumentPlugin.fileOrIdentifier, t.instrumentPlugin.stateBase64, err);
+            if (loaded)
                 setTrackInstrumentBypassed(static_cast<int>(i), t.instrumentPlugin.bypassed);
+            else
+                removeTrackInstrument(static_cast<int>(i));
+        } else {
+            removeTrackInstrument(static_cast<int>(i));
         }
         for (size_t s = 0; s < std::min<size_t>(4, t.fxPlugins.size()); ++s) {
             if (!t.fxPlugins[s].isEmpty()) {
-                juce::String id = t.fxPlugins[s].pluginIdentifier.isNotEmpty()
-                    ? t.fxPlugins[s].pluginIdentifier
-                    : t.fxPlugins[s].fileOrIdentifier;
-                if (loadTrackFxById(static_cast<int>(i), static_cast<int>(s), id, t.fxPlugins[s].stateBase64, err))
+                bool loaded = false;
+                if (t.fxPlugins[s].pluginIdentifier.isNotEmpty())
+                    loaded = loadTrackFxById(static_cast<int>(i), static_cast<int>(s), t.fxPlugins[s].pluginIdentifier, t.fxPlugins[s].stateBase64, err);
+                if (!loaded && t.fxPlugins[s].fileOrIdentifier.isNotEmpty()
+                    && t.fxPlugins[s].fileOrIdentifier != t.fxPlugins[s].pluginIdentifier)
+                    loaded = loadTrackFxById(static_cast<int>(i), static_cast<int>(s), t.fxPlugins[s].fileOrIdentifier, t.fxPlugins[s].stateBase64, err);
+                if (loaded)
                     setTrackFxBypassed(static_cast<int>(i), static_cast<int>(s), t.fxPlugins[s].bypassed);
+                else
+                    removeTrackFx(static_cast<int>(i), static_cast<int>(s));
+            } else {
+                removeTrackFx(static_cast<int>(i), static_cast<int>(s));
             }
         }
     }
@@ -866,7 +1109,7 @@ void AudioEngine::setLoopMeasures(int startMeasure, int endMeasure) {
     loopEndMeasure.store(std::max(0, b), std::memory_order_relaxed);
 }
 
-void AudioEngine::setPlayheadPosition(int measureIndex, int beatIndex) {
+void AudioEngine::setPlayheadPosition(int measureIndex, int beatIndex, int trackIndex) {
     std::shared_ptr<CompiledTimeline> tl;
     {
         const juce::SpinLock::ScopedLockType sl(timelineLock);
@@ -878,19 +1121,69 @@ void AudioEngine::setPlayheadPosition(int measureIndex, int beatIndex) {
     int mClamped = std::clamp(measureIndex, 0, static_cast<int>(tl->measures.size()) - 1);
     const auto& mSpan = tl->measures[static_cast<size_t>(mClamped)];
     double q = mSpan.startQuarter;
-    if (beatIndex >= 0 && beatIndex < static_cast<int>(mSpan.beatStarts.size()))
+    if (trackIndex >= 0 && trackIndex < static_cast<int>(mSpan.perTrackBeatSpans.size())) {
+        const auto& spans = mSpan.perTrackBeatSpans[static_cast<size_t>(trackIndex)];
+        if (beatIndex >= 0 && beatIndex < static_cast<int>(spans.size()))
+            q = spans[static_cast<size_t>(beatIndex)].startQuarter;
+    } else if (beatIndex >= 0 && beatIndex < static_cast<int>(mSpan.beatStarts.size())) {
         q = mSpan.beatStarts[static_cast<size_t>(beatIndex)];
+    }
 
     playheadQuarter.store(q, std::memory_order_relaxed);
     currentMeasureAtomic.store(mClamped, std::memory_order_relaxed);
     currentBeatAtomic.store(std::max(0, beatIndex), std::memory_order_relaxed);
-    lastMetronomeBeatIndex = -1;
+    lastMetronomeBeatIndex.store(-1, std::memory_order_relaxed);
 }
 
 void AudioEngine::getPlayheadPosition(int& measureIndex, int& beatIndex, double& currentQuarter) const {
     measureIndex = currentMeasureAtomic.load(std::memory_order_relaxed);
     beatIndex = currentBeatAtomic.load(std::memory_order_relaxed);
     currentQuarter = playheadQuarter.load(std::memory_order_relaxed);
+}
+
+void AudioEngine::getPlayheadPositionForTrack(int trackIndex, int& measureIndex, int& beatIndex, double& currentQuarter) const {
+    double curQ = playheadQuarter.load(std::memory_order_relaxed);
+    currentQuarter = curQ;
+
+    std::shared_ptr<CompiledTimeline> tl;
+    {
+        const juce::SpinLock::ScopedLockType sl(timelineLock);
+        tl = currentTimeline;
+    }
+    if (!tl || tl->measures.empty()) {
+        measureIndex = 0;
+        beatIndex = -1;
+        return;
+    }
+
+    int mIdx = 0;
+    for (size_t i = 0; i < tl->measures.size(); ++i) {
+        if (curQ >= tl->measures[i].startQuarter - 1e-5)
+            mIdx = static_cast<int>(i);
+        else
+            break;
+    }
+    measureIndex = mIdx;
+    beatIndex = -1;
+
+    const auto& mSpan = tl->measures[static_cast<size_t>(mIdx)];
+    if (trackIndex >= 0 && trackIndex < static_cast<int>(mSpan.perTrackBeatSpans.size())) {
+        const auto& spans = mSpan.perTrackBeatSpans[static_cast<size_t>(trackIndex)];
+        for (size_t b = 0; b < spans.size(); ++b) {
+            if (curQ >= spans[b].startQuarter - 1e-4 && curQ < spans[b].endQuarter - 1e-5) {
+                beatIndex = static_cast<int>(b);
+                break;
+            }
+        }
+        // Handle exact boundary at the start of the first beat or end of the last beat in full measures
+        if (beatIndex < 0 && !spans.empty() && curQ < spans.front().startQuarter)
+            beatIndex = 0;
+    } else {
+        for (size_t b = 0; b < mSpan.beatStarts.size(); ++b) {
+            if (curQ >= mSpan.beatStarts[b] - 1e-4)
+                beatIndex = static_cast<int>(b);
+        }
+    }
 }
 
 void AudioEngine::auditionNote(int trackIndex, const Track& track, const Note& note, double durationSec) {
@@ -906,25 +1199,133 @@ void AudioEngine::auditionNote(int trackIndex, const Track& track, const Note& n
         ? std::clamp(note.stringIndex + 1, 1, 16)
         : std::clamp(track.midiChannel, 1, 16);
 
-    int midiNote = track.getMidiNoteFor(note.stringIndex, note.fret);
-    if (!track.isPercussion)
-        midiNote = std::clamp(midiNote + art.midiOctaveOffset * 12, 0, 127);
+    int midiNote = track.isPercussion
+        ? art.resolveDrumMidiNote(note.fret)
+        : std::clamp(track.getMidiNoteFor(note.stringIndex, note.fret) + art.midiOctaveOffset * 12, 0, 127);
+    if (!track.isPercussion) {
+        if (note.harmonicType == HarmonicType::Natural && art.harmonicKeyswitch < 0) {
+            if (note.fret == 12) midiNote = std::min(127, midiNote + 12);
+            else if (note.fret == 7) midiNote = std::min(127, midiNote + 19);
+            else if (note.fret == 5) midiNote = std::min(127, midiNote + 24);
+        } else if (note.harmonicType == HarmonicType::Pinch && art.pinchHarmonicKeyswitch < 0 && !art.useVelocityArticulationRanges) {
+            midiNote = std::min(127, midiNote + 12);
+        }
+    }
 
     int vel = art.computeMidiVelocity(note, false, track.isPercussion);
     int ks = art.resolveKeyswitch(note, false, false);
 
-    int64_t nowSample = totalSamplesProcessed;
-    int64_t durSamples = static_cast<int64_t>(std::max(0.08, durationSec) * currentSampleRate);
+    double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+    int64_t nowSample = totalSamplesProcessed.load(std::memory_order_relaxed);
+    int64_t durSamples = static_cast<int64_t>(std::max(0.08, durationSec) * sr);
 
     const juce::SpinLock::ScopedLockType sl(auditionLock);
     if (!track.isPercussion && ks >= 0 && ks <= 127) {
         pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, ks, static_cast<juce::uint8>(100)), nowSample });
-        int64_t ksHold = art.nonLatchingKeyswitches ? std::min<int64_t>(durSamples / 2, static_cast<int64_t>(0.12 * currentSampleRate)) : 256;
+        int64_t ksHold = art.nonLatchingKeyswitches ? std::min<int64_t>(durSamples / 2, static_cast<int64_t>(0.12 * sr)) : 256;
         pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ks), nowSample + std::max<int64_t>(256, ksHold) });
     }
     pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, 8192), nowSample });
     pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), nowSample + 48 });
     pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, midiNote), nowSample + durSamples });
+}
+
+void AudioEngine::auditionBendNote(int trackIndex, const Track& track, const Note& note, double durationSec) {
+    if (exportSessionActive.load(std::memory_order_acquire))
+        return;
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()))
+        return;
+    if (!hasTrackInstrument(trackIndex))
+        return;
+
+    const auto& art = track.articulation;
+    int ch = std::clamp(track.midiChannel, 1, 16);
+    if (!track.isPercussion) {
+        if (art.mpeMode)
+            ch = std::clamp(note.stringIndex + 2, 2, 16); // Member channel in Lower Zone
+        else if (art.midiGuitarModePerString)
+            ch = std::clamp(note.stringIndex + 1, 1, 16);
+    }
+
+    int midiNote = track.isPercussion
+        ? art.resolveDrumMidiNote(note.fret)
+        : std::clamp(track.getMidiNoteFor(note.stringIndex, note.fret) + art.midiOctaveOffset * 12, 0, 127);
+
+    int vel = art.computeMidiVelocity(note, false, track.isPercussion);
+    int ks = art.resolveKeyswitch(note, false, false);
+
+    double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+    double durSec = std::clamp(durationSec, 0.25, 4.0);
+    int64_t nowSample = totalSamplesProcessed.load(std::memory_order_relaxed);
+    int64_t durSamples = static_cast<int64_t>(durSec * sr);
+
+    float initSemi = 0.0f;
+    if (note.hasBend()) {
+        auto pts = note.getEffectiveBendPoints();
+        if (!pts.empty()) initSemi = pts.front().semitones;
+    }
+    int initPb = semitonesToPitchWheel(initSemi, art.pitchBendRangeSemitones);
+
+    const juce::SpinLock::ScopedLockType sl(auditionLock);
+    // Clear any stale audition messages on this track so repeated Preview clicks stay crisp
+    pendingAudition.erase(std::remove_if(pendingAudition.begin(), pendingAudition.end(),
+        [trackIndex](const LiveAuditionEvent& ev) { return ev.trackIndex == trackIndex; }),
+        pendingAudition.end());
+
+    // Emit MPE / RPN 0,0 setup cleanly before NoteOn
+    if (!track.isPercussion) {
+        if (art.mpeMode) {
+            emitMpeLowerZoneInit([&](const juce::MidiMessage& msg) {
+                pendingAudition.push_back({ trackIndex, msg, nowSample });
+            }, 15, art.pitchBendRangeSemitones);
+        } else if (art.sendPitchBendRangeRpn) {
+            emitPitchBendRangeRpn([&](const juce::MidiMessage& msg) {
+                pendingAudition.push_back({ trackIndex, msg, nowSample });
+            }, ch, art.pitchBendRangeSemitones);
+        }
+    }
+
+    if (!track.isPercussion && ks >= 0 && ks <= 127) {
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, ks, static_cast<juce::uint8>(100)), nowSample + 16 });
+        int64_t ksHold = art.nonLatchingKeyswitches ? std::min<int64_t>(durSamples / 2, static_cast<int64_t>(0.12 * sr)) : 256;
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ks), nowSample + 16 + std::max<int64_t>(256, ksHold) });
+    }
+
+    int64_t noteOnSample = nowSample + static_cast<int64_t>(0.004 * sr);
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, initPb), nowSample + 32 });
+    if (!track.isPercussion && art.mpeMode) {
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::controllerEvent(ch, 74, 64), nowSample + 32 });
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::channelPressureChange(ch, 0), nowSample + 32 });
+    }
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), noteOnSample });
+
+    if (!track.isPercussion && note.hasBend()) {
+        int steps = std::clamp(static_cast<int>(std::round(durSec * 100.0)), 32, 240);
+        int lastPb = initPb;
+        for (int s = 1; s <= steps; ++s) {
+            double frac = static_cast<double>(s) / static_cast<double>(steps);
+            float semi = note.evaluateBendSemitonesAt(static_cast<float>(frac), frac * durSec);
+            int pb = semitonesToPitchWheel(semi, art.pitchBendRangeSemitones);
+            int64_t smp = noteOnSample + static_cast<int64_t>(frac * static_cast<double>(durSamples) * 0.985);
+            if (pb != lastPb) {
+                pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, pb), smp });
+                lastPb = pb;
+            }
+            if (art.mpeMode && (s % 4 == 0 || s == steps)) {
+                float tension = std::clamp(semi / 2.5f, 0.0f, 1.0f);
+                int timbre = std::clamp(64 + static_cast<int>(std::round(tension * 26.0f)), 0, 127);
+                int press  = std::clamp(static_cast<int>(std::round(tension * 54.0f)), 0, 127);
+                pendingAudition.push_back({ trackIndex, juce::MidiMessage::controllerEvent(ch, 74, timbre), smp });
+                pendingAudition.push_back({ trackIndex, juce::MidiMessage::channelPressureChange(ch, press), smp });
+            }
+        }
+    }
+
+    int64_t noteOffSample = noteOnSample + durSamples;
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, midiNote), noteOffSample });
+    // Reset pitch wheel cleanly AFTER natural release tail has faded (~380ms)
+    int64_t resetSample = noteOffSample + static_cast<int64_t>(0.38 * sr);
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, 8192), resetSample });
 }
 
 void AudioEngine::auditionBeat(int trackIndex, const Track& track, const Beat& beat) {
@@ -950,9 +1351,10 @@ void AudioEngine::auditionBeat(int trackIndex, const Track& track, const Beat& b
         }
     }
 
-    int64_t baseSample = totalSamplesProcessed;
+    double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+    int64_t baseSample = totalSamplesProcessed.load(std::memory_order_relaxed);
     double totalSweepSec = stepSec * static_cast<double>(std::max(0, noteCount - 1));
-    int64_t durSamples = static_cast<int64_t>(std::max(0.55, totalSweepSec + 0.40) * currentSampleRate);
+    int64_t durSamples = static_cast<int64_t>(std::max(0.55, totalSweepSec + 0.40) * sr);
 
     const juce::SpinLock::ScopedLockType sl(auditionLock);
     for (int nOrder = 0; nOrder < noteCount; ++nOrder) {
@@ -961,19 +1363,30 @@ void AudioEngine::auditionBeat(int trackIndex, const Track& track, const Beat& b
             ? std::clamp(note.stringIndex + 1, 1, 16)
             : std::clamp(track.midiChannel, 1, 16);
 
-        int midiNote = track.getMidiNoteFor(note.stringIndex, note.fret);
-        if (!track.isPercussion)
-            midiNote = std::clamp(midiNote + art.midiOctaveOffset * 12, 0, 127);
+        int midiNote = track.isPercussion
+            ? art.resolveDrumMidiNote(note.fret)
+            : std::clamp(track.getMidiNoteFor(note.stringIndex, note.fret) + art.midiOctaveOffset * 12, 0, 127);
+        if (!track.isPercussion) {
+            if (note.harmonicType == HarmonicType::Natural && art.harmonicKeyswitch < 0) {
+                if (note.fret == 12) midiNote = std::min(127, midiNote + 12);
+                else if (note.fret == 7) midiNote = std::min(127, midiNote + 19);
+                else if (note.fret == 5) midiNote = std::min(127, midiNote + 24);
+            } else if (note.harmonicType == HarmonicType::Pinch && art.pinchHarmonicKeyswitch < 0 && !art.useVelocityArticulationRanges) {
+                midiNote = std::min(127, midiNote + 12);
+            }
+        }
 
         int vel = art.computeMidiVelocity(note, false, track.isPercussion);
         if (beat.upstroke && !track.isPercussion && noteCount > 1) {
             int minSafe = art.useVelocityArticulationRanges
-                ? (note.isDead ? art.deadNoteVelMin : (note.isPalmMute ? art.palmMuteVelMin : art.sustainVelMin))
+                ? (note.isDead ? art.deadNoteVelMin
+                   : (note.isPalmMute ? art.palmMuteVelMin
+                      : (note.harmonicType == HarmonicType::Pinch ? art.squealVelMin : art.sustainVelMin)))
                 : 1;
             vel = std::max(minSafe, vel - 6 - nOrder);
         }
 
-        int64_t offsetSamples = static_cast<int64_t>(nOrder * stepSec * currentSampleRate);
+        int64_t offsetSamples = static_cast<int64_t>(nOrder * stepSec * sr);
         int64_t startSmp = baseSample + offsetSamples;
 
         int ks = art.resolveKeyswitch(note, false, false);
@@ -987,7 +1400,28 @@ void AudioEngine::auditionBeat(int trackIndex, const Track& track, const Beat& b
     }
 }
 
+void AudioEngine::auditionRawMidiNote(int trackIndex, int midiChannel, int midiNote, int velocity, double durationSec) {
+    if (exportSessionActive.load(std::memory_order_acquire)) return;
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size())) return;
+    if (!hasTrackInstrument(trackIndex)) return;
+
+    int ch = std::clamp(midiChannel, 1, 16);
+    int mn = std::clamp(midiNote, 0, 127);
+    int vel = std::clamp(velocity, 1, 127);
+    double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+    int64_t nowSample = totalSamplesProcessed.load(std::memory_order_relaxed);
+    int64_t durSamples = static_cast<int64_t>(std::max(0.08, durationSec) * sr);
+
+    const juce::SpinLock::ScopedLockType sl(auditionLock);
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, mn, static_cast<juce::uint8>(vel)), nowSample + 16 });
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, mn), nowSample + durSamples });
+}
+
 void AudioEngine::panicAllNotesOff() {
+    {
+        const juce::SpinLock::ScopedLockType sl(auditionLock);
+        pendingAudition.clear();
+    }
     pendingAllNotesOff.store(true, std::memory_order_relaxed);
 }
 
@@ -1001,12 +1435,13 @@ void AudioEngine::getTrackLevels(int trackIndex, float& outL, float& outR) const
 }
 
 void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
-    currentSampleRate = device->getCurrentSampleRate();
+    double sr = device->getCurrentSampleRate();
+    currentSampleRate.store(sr, std::memory_order_relaxed);
     currentBlockSize = device->getCurrentBufferSizeSamples();
     scratchAudioBuffer.setSize(2, currentBlockSize);
     if (graph) {
-        graph->setPlayConfigDetails(0, 2, currentSampleRate, currentBlockSize);
-        graph->prepareToPlay(currentSampleRate, currentBlockSize);
+        graph->setPlayConfigDetails(0, 2, sr, currentBlockSize);
+        graph->prepareToPlay(sr, currentBlockSize);
     }
 }
 
@@ -1072,26 +1507,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
         if (tl && !tl->measures.empty()) {
             double qStart = playheadQuarter.load(std::memory_order_relaxed);
 
-            // Locate current measure
-            int mIdx = 0;
-            for (size_t i = 0; i < tl->measures.size(); ++i) {
-                if (qStart >= tl->measures[i].startQuarter - 1e-6)
-                    mIdx = static_cast<int>(i);
-                else
-                    break;
-            }
-
-            const auto& mSpan = tl->measures[static_cast<size_t>(mIdx)];
-            double bpm = std::clamp(mSpan.tempo, 20.0, 350.0);
-            currentBpmAtomic.store(bpm, std::memory_order_relaxed);
-            currentTimeSigNumAtomic.store(mSpan.timeSigNum, std::memory_order_relaxed);
-            currentTimeSigDenAtomic.store(mSpan.timeSigDen, std::memory_order_relaxed);
-
-            double quartersPerSample = (bpm / 60.0) / std::max(8000.0, currentSampleRate);
-            double blockQuarters = quartersPerSample * numSamples;
-            double qEnd = qStart + blockQuarters;
-
-            // Loop boundary check
+            // Loop boundary check BEFORE resolving measure/BPM so jumps use target measure's tempo
             double endBoundaryQ = tl->totalQuarters;
             double loopStartQ = 0.0;
             bool doLoop = loopEnabled.load(std::memory_order_relaxed);
@@ -1100,11 +1516,46 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                 int le = std::clamp(loopEndMeasure.load(std::memory_order_relaxed), ls, static_cast<int>(tl->measures.size()) - 1);
                 loopStartQ = tl->measures[static_cast<size_t>(ls)].startQuarter;
                 endBoundaryQ = tl->measures[static_cast<size_t>(le)].startQuarter + tl->measures[static_cast<size_t>(le)].lengthQuarters;
-                if (qStart < loopStartQ - 1e-5 || qStart >= endBoundaryQ) {
+                if (qStart < loopStartQ - 1e-5 || qStart >= endBoundaryQ - 1e-6) {
                     qStart = loopStartQ;
-                    qEnd = qStart + blockQuarters;
+                    for (size_t t = 0; t < perTrackMidiBuffers.size() && t < tl->trackMidiChannels.size(); ++t) {
+                        for (int c = 1; c <= 8; ++c) {
+                            perTrackMidiBuffers[t].addEvent(juce::MidiMessage::controllerEvent(c, 64, 0), 0);
+                            perTrackMidiBuffers[t].addEvent(juce::MidiMessage::allNotesOff(c), 0);
+                            perTrackMidiBuffers[t].addEvent(juce::MidiMessage::pitchWheel(c, 8192), 0);
+                        }
+                        int tc = tl->trackMidiChannels[t];
+                        if (tc > 8) {
+                            perTrackMidiBuffers[t].addEvent(juce::MidiMessage::controllerEvent(tc, 64, 0), 0);
+                            perTrackMidiBuffers[t].addEvent(juce::MidiMessage::allNotesOff(tc), 0);
+                            perTrackMidiBuffers[t].addEvent(juce::MidiMessage::pitchWheel(tc, 8192), 0);
+                        }
+                    }
                 }
             }
+
+            auto findMeasureForQuarter = [&](double q) -> int {
+                int idx = 0;
+                for (size_t i = 0; i < tl->measures.size(); ++i) {
+                    if (q >= tl->measures[i].startQuarter - 1e-6)
+                        idx = static_cast<int>(i);
+                    else
+                        break;
+                }
+                return idx;
+            };
+
+            int mIdx = findMeasureForQuarter(qStart);
+            const auto& mSpan = tl->measures[static_cast<size_t>(mIdx)];
+            double bpm = std::clamp(mSpan.tempo, 20.0, 350.0);
+            currentBpmAtomic.store(bpm, std::memory_order_relaxed);
+            currentTimeSigNumAtomic.store(mSpan.timeSigNum, std::memory_order_relaxed);
+            currentTimeSigDenAtomic.store(mSpan.timeSigDen, std::memory_order_relaxed);
+
+            double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+            double quartersPerSample = (bpm / 60.0) / sr;
+            double blockQuarters = quartersPerSample * numSamples;
+            double qEnd = qStart + blockQuarters;
 
             auto collectEventsInRange = [&](double rangeStart, double rangeEnd, int sampleOffsetBase) {
                 size_t trackCount = std::min(tl->trackEvents.size(), perTrackMidiBuffers.size());
@@ -1120,7 +1571,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                 }
             };
 
-            if (qEnd <= endBoundaryQ) {
+            bool stoppedAtSongEnd = false;
+            if (qEnd < endBoundaryQ) {
                 collectEventsInRange(qStart, qEnd, 0);
                 playheadQuarter.store(qEnd, std::memory_order_relaxed);
             } else {
@@ -1144,7 +1596,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                 }
 
                 if (doLoop) {
-                    double remainderQ = qEnd - endBoundaryQ;
+                    double remainderQ = std::max(0.0, qEnd - endBoundaryQ);
                     collectEventsInRange(loopStartQ, loopStartQ + remainderQ, splitSample);
                     playheadQuarter.store(loopStartQ + remainderQ, std::memory_order_relaxed);
                 } else {
@@ -1152,30 +1604,37 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
                     playheadQuarter.store(0.0, std::memory_order_relaxed);
                     currentMeasureAtomic.store(0, std::memory_order_relaxed);
                     currentBeatAtomic.store(0, std::memory_order_relaxed);
+                    stoppedAtSongEnd = true;
                 }
             }
 
-            // Update visual measure/beat trackers
-            double curQ = playheadQuarter.load(std::memory_order_relaxed);
-            currentMeasureAtomic.store(mIdx, std::memory_order_relaxed);
-            int curBeat = 0;
-            for (size_t b = 0; b < mSpan.beatStarts.size(); ++b) {
-                if (curQ >= mSpan.beatStarts[b] - 1e-4)
-                    curBeat = static_cast<int>(b);
-            }
-            currentBeatAtomic.store(curBeat, std::memory_order_relaxed);
+            if (!stoppedAtSongEnd) {
+                // Update visual measure/beat trackers using re-resolved measure after advance/loop wrap
+                double curQ = playheadQuarter.load(std::memory_order_relaxed);
+                int curMIdx = findMeasureForQuarter(curQ);
+                const auto& curSpan = tl->measures[static_cast<size_t>(curMIdx)];
+                currentMeasureAtomic.store(curMIdx, std::memory_order_relaxed);
+                int curBeat = 0;
+                for (size_t b = 0; b < curSpan.beatStarts.size(); ++b) {
+                    if (curQ >= curSpan.beatStarts[b] - 1e-4)
+                        curBeat = static_cast<int>(b);
+                }
+                currentBeatAtomic.store(curBeat, std::memory_order_relaxed);
 
-            // Metronome trigger check
-            if (metronomeEnabled.load(std::memory_order_relaxed)) {
-                double relQ = curQ - mSpan.startQuarter;
-                double beatUnit = 4.0 / static_cast<double>(std::max(1, mSpan.timeSigDen));
-                int beatInBar = static_cast<int>(std::floor(relQ / beatUnit));
-                int globalBeatKey = mIdx * 100 + beatInBar;
-                if (globalBeatKey != lastMetronomeBeatIndex && beatInBar >= 0) {
-                    lastMetronomeBeatIndex = globalBeatKey;
-                    clickEnv = 0.28;
-                    clickFreq = (beatInBar == 0) ? 1480.0 : 960.0;
-                    clickPhase = 0.0;
+                // Metronome trigger check (re-resolved & clamped to [0, timeSigNum-1] so barlines NEVER double-click)
+                if (metronomeEnabled.load(std::memory_order_relaxed)) {
+                    double relQ = curQ - curSpan.startQuarter;
+                    double beatUnit = 4.0 / static_cast<double>(std::max(1, curSpan.timeSigDen));
+                    int beatInBar = static_cast<int>(std::floor((relQ + 1e-6) / beatUnit));
+                    if (beatInBar >= 0 && beatInBar < std::max(1, curSpan.timeSigNum)) {
+                        int globalBeatKey = curMIdx * 100 + beatInBar;
+                        if (globalBeatKey != lastMetronomeBeatIndex.load(std::memory_order_relaxed)) {
+                            lastMetronomeBeatIndex.store(globalBeatKey, std::memory_order_relaxed);
+                            clickEnv = 0.28;
+                            clickFreq = (beatInBar == 0) ? 1480.0 : 960.0;
+                            clickPhase = 0.0;
+                        }
+                    }
                 }
             }
         }
@@ -1194,8 +1653,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
 
     // Mix Metronome click if active
     if (clickEnv > 0.0005) {
-        double phaseInc = juce::MathConstants<double>::twoPi * clickFreq / std::max(8000.0, currentSampleRate);
-        double decay = std::exp(-1.0 / (0.018 * std::max(8000.0, currentSampleRate)));
+        double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+        double phaseInc = juce::MathConstants<double>::twoPi * clickFreq / sr;
+        double decay = std::exp(-1.0 / (0.018 * sr));
         auto* outL = scratchAudioBuffer.getWritePointer(0);
         auto* outR = scratchAudioBuffer.getWritePointer(1);
         for (int s = 0; s < numSamples; ++s) {
@@ -1220,7 +1680,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const*,
         }
     }
     masterPeak.store(std::max(peak, masterPeak.load(std::memory_order_relaxed) * 0.85f), std::memory_order_relaxed);
-    totalSamplesProcessed += numSamples;
+    totalSamplesProcessed.fetch_add(numSamples, std::memory_order_relaxed);
 }
 
 juce::Optional<juce::AudioPlayHead::PositionInfo> AudioEngine::getPosition() const {
@@ -1244,8 +1704,9 @@ juce::Optional<juce::AudioPlayHead::PositionInfo> AudioEngine::getPosition() con
     info.setIsLooping(loopEnabled.load(std::memory_order_relaxed));
     info.setBpm(currentBpmAtomic.load(std::memory_order_relaxed));
     info.setPpqPosition(playheadQuarter.load(std::memory_order_relaxed));
-    info.setTimeInSamples(totalSamplesProcessed);
-    info.setTimeInSeconds(static_cast<double>(totalSamplesProcessed) / std::max(8000.0, currentSampleRate));
+    int64_t totalSmp = totalSamplesProcessed.load(std::memory_order_relaxed);
+    info.setTimeInSamples(totalSmp);
+    info.setTimeInSeconds(static_cast<double>(totalSmp) / std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed)));
     juce::AudioPlayHead::TimeSignature ts;
     ts.numerator = currentTimeSigNumAtomic.load(std::memory_order_relaxed);
     ts.denominator = currentTimeSigDenAtomic.load(std::memory_order_relaxed);
@@ -1487,6 +1948,21 @@ WavExportResult AudioEngine::runWavExportWorker(
                 }
             };
 
+            if (opts.includeMetronome) {
+                double relQ = curQ - mSpan.startQuarter;
+                double beatUnit = 4.0 / static_cast<double>(std::max(1, mSpan.timeSigDen));
+                int beatInBar = static_cast<int>(std::floor((relQ + 1e-6) / beatUnit));
+                if (beatInBar >= 0 && beatInBar < std::max(1, mSpan.timeSigNum)) {
+                    int globalBeatKey = mIdx * 100 + beatInBar;
+                    if (globalBeatKey != lastMetroKey) {
+                        lastMetroKey = globalBeatKey;
+                        metroEnv = 0.28;
+                        metroFreq = (beatInBar == 0) ? 1480.0 : 960.0;
+                        metroPhase = 0.0;
+                    }
+                }
+            }
+
             if (qEnd < endQ) {
                 collectRange(curQ, qEnd, false);
                 curQ = qEnd;
@@ -1496,19 +1972,6 @@ WavExportResult AudioEngine::runWavExportWorker(
                 sendAllNotesOffToAll(splitSample);
                 curQ = endQ;
                 finishedSong = true;
-            }
-
-            if (opts.includeMetronome) {
-                double relQ = curQ - mSpan.startQuarter;
-                double beatUnit = 4.0 / static_cast<double>(std::max(1, mSpan.timeSigDen));
-                int beatInBar = static_cast<int>(std::floor(relQ / beatUnit));
-                int globalBeatKey = mIdx * 100 + beatInBar;
-                if (globalBeatKey != lastMetroKey && beatInBar >= 0) {
-                    lastMetroKey = globalBeatKey;
-                    metroEnv = 0.28;
-                    metroFreq = (beatInBar == 0) ? 1480.0 : 960.0;
-                    metroPhase = 0.0;
-                }
             }
         } else {
             exportTimeSamples.store(writtenSamples, std::memory_order_relaxed);

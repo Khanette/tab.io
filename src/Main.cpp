@@ -69,6 +69,12 @@ public:
     }
 
     void systemRequestedQuit() override {
+        if (mainWindow != nullptr) {
+            if (auto* mc = dynamic_cast<MainComponent*>(mainWindow->getContentComponent())) {
+                mc->requestQuitWithSavePrompt([this]() { quit(); });
+                return;
+            }
+        }
         quit();
     }
 

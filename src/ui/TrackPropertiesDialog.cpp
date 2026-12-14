@@ -71,6 +71,7 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
             if (!wasOud || wasPerc) {
                 editedTrack.stringTuning = { 62, 57, 52, 47, 42, 37 }; // Standard Turkish Oud (D A E B F# C#)
                 editedTrack.fretCount = 15;
+                editedTrack.articulation = ArticulationMap::createOud();
                 fretsSlider.setValue(15, juce::dontSendNotification);
                 if (editedTrack.midiChannel == 10) {
                     editedTrack.midiChannel = 1;
@@ -228,7 +229,7 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
     artPresetCombo.addItem("Ample Guitar (Keyswitches C0-G0)", 7);
     artPresetCombo.addItem("Odin II / Metal Guitar", 8);
     artPresetCombo.addItem("Standard (Pitch Bend + CC)", 9);
-    artPresetCombo.addItem("Oud / Ud (Natural Dynamics + Fretless Bend)", 10);
+    artPresetCombo.addItem("Oud / Ud (Kontakt +1 Oct, Natural Dynamics)", 10);
     artPresetCombo.setSelectedId(1, juce::dontSendNotification);
 
     drumNoteHint.setFont(juce::Font(11.5f));
@@ -326,11 +327,11 @@ void TrackPropertiesDialogComponent::applyTuningPreset(int presetId) {
         case 16: editedTrack.stringTuning = { 43, 38, 33, 28 }; editedTrack.clef = ClefType::Bass; editedTrack.isOud = false; break;
         case 17: editedTrack.stringTuning = { 43, 38, 33, 26 }; editedTrack.clef = ClefType::Bass; editedTrack.isOud = false; break;
         case 18: editedTrack.stringTuning = { 43, 38, 33, 28, 23 }; editedTrack.clef = ClefType::Bass; editedTrack.isOud = false; break;
-        case 19: editedTrack.stringTuning = { 62, 57, 52, 47, 42, 37 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
-        case 20: editedTrack.stringTuning = { 62, 57, 52, 47, 45, 40 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
-        case 21: editedTrack.stringTuning = { 62, 57, 52, 47, 43, 38 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
-        case 22: editedTrack.stringTuning = { 60, 55, 50, 45, 41, 36 }; editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
-        case 23: editedTrack.stringTuning = { 60, 55, 50, 45, 41 };     editedTrack.clef = ClefType::TrebleGuitar; editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 19: editedTrack.stringTuning = { 62, 57, 52, 47, 42, 37 }; editedTrack.clef = ClefType::TrebleGuitar; if (!editedTrack.isOud) editedTrack.articulation = ArticulationMap::createOud(); editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 20: editedTrack.stringTuning = { 62, 57, 52, 47, 45, 40 }; editedTrack.clef = ClefType::TrebleGuitar; if (!editedTrack.isOud) editedTrack.articulation = ArticulationMap::createOud(); editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 21: editedTrack.stringTuning = { 62, 57, 52, 47, 43, 38 }; editedTrack.clef = ClefType::TrebleGuitar; if (!editedTrack.isOud) editedTrack.articulation = ArticulationMap::createOud(); editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 22: editedTrack.stringTuning = { 60, 55, 50, 45, 41, 36 }; editedTrack.clef = ClefType::TrebleGuitar; if (!editedTrack.isOud) editedTrack.articulation = ArticulationMap::createOud(); editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
+        case 23: editedTrack.stringTuning = { 60, 55, 50, 45, 41 };     editedTrack.clef = ClefType::TrebleGuitar; if (!editedTrack.isOud) editedTrack.articulation = ArticulationMap::createOud(); editedTrack.isOud = true; editedTrack.fretCount = 15; fretsSlider.setValue(15, juce::dontSendNotification); break;
         default: break;
     }
     if (presetId >= 2 && presetId <= 15) editedTrack.isOud = false;

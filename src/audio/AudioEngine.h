@@ -59,11 +59,12 @@ public:
     bool loadTrackInstrumentById(int trackIndex, const juce::String& fileOrId, const juce::String& stateBase64, juce::String& errorOut);
     void removeTrackInstrument(int trackIndex);
     void setTrackInstrumentBypassed(int trackIndex, bool bypassed);
+    bool isTrackInstrumentBypassed(int trackIndex) const;
     void openTrackInstrumentEditor(int trackIndex);
     bool hasTrackInstrument(int trackIndex) const;
     bool hasAnyTrackInstrument() const;
     juce::String getTrackInstrumentName(int trackIndex) const;
-    double getCurrentSampleRate() const { return currentSampleRate; }
+    double getCurrentSampleRate() const { return currentSampleRate.load(std::memory_order_relaxed); }
 
     // VST-to-WAV Audio Export (3-step thread-safe lifecycle):
     // 1) beginWavExportSession() on Message Thread (suspends live callback & prepares VST graph)
@@ -80,6 +81,7 @@ public:
     bool loadTrackFxById(int trackIndex, int fxSlot, const juce::String& fileOrId, const juce::String& stateBase64, juce::String& errorOut);
     void removeTrackFx(int trackIndex, int fxSlot);
     void setTrackFxBypassed(int trackIndex, int fxSlot, bool bypassed);
+    bool isTrackFxBypassed(int trackIndex, int fxSlot) const;
     void openTrackFxEditor(int trackIndex, int fxSlot);
     juce::String getTrackFxName(int trackIndex, int fxSlot) const;
 
@@ -101,12 +103,15 @@ public:
     void setMetronomeEnabled(bool enabled) { metronomeEnabled.store(enabled, std::memory_order_relaxed); }
     bool isMetronomeEnabled() const { return metronomeEnabled.load(std::memory_order_relaxed); }
 
-    void setPlayheadPosition(int measureIndex, int beatIndex);
+    void setPlayheadPosition(int measureIndex, int beatIndex, int trackIndex = 0);
     void getPlayheadPosition(int& measureIndex, int& beatIndex, double& currentQuarter) const;
+    void getPlayheadPositionForTrack(int trackIndex, int& measureIndex, int& beatIndex, double& currentQuarter) const;
 
     // Live note auditioning (real-time preview through track's VST3)
     void auditionNote(int trackIndex, const Track& track, const Note& note, double durationSec = 0.45);
+    void auditionBendNote(int trackIndex, const Track& track, const Note& note, double durationSec = 1.25);
     void auditionBeat(int trackIndex, const Track& track, const Beat& beat);
+    void auditionRawMidiNote(int trackIndex, int midiChannel, int midiNote, int velocity = 110, double durationSec = 0.35);
     void panicAllNotesOff();
 
     // Level metering
@@ -133,6 +138,11 @@ private:
         int priority = 0; // Lower executes first at same timestamp (e.g. keyswitch < pitchbend < noteOn)
     };
 
+    struct BeatSpan {
+        double startQuarter = 0.0;
+        double endQuarter = 1.0;
+    };
+
     struct MeasureSpan {
         int measureIndex = 0;
         double startQuarter = 0.0;
@@ -140,7 +150,8 @@ private:
         double tempo = 120.0;
         int timeSigNum = 4;
         int timeSigDen = 4;
-        std::vector<double> beatStarts; // relative to song startQuarter
+        std::vector<double> beatStarts; // Track 0 beat starts (backward compat)
+        std::vector<std::vector<BeatSpan>> perTrackBeatSpans; // [trackIdx][beatIdx] exact quarter spans
     };
 
     struct CompiledTimeline {
@@ -151,6 +162,7 @@ private:
     };
 
     struct TrackChain {
+        juce::String trackId;
         juce::AudioProcessorGraph::Node::Ptr midiInjectorNode;
         TrackMidiInjectorProcessor* midiInjector = nullptr;
 
@@ -203,15 +215,15 @@ private:
     std::atomic<int> currentTimeSigDenAtomic { 4 };
     std::atomic<float> masterPeak { 0.0f };
 
-    double currentSampleRate = 44100.0;
+    std::atomic<double> currentSampleRate { 44100.0 };
     int currentBlockSize = 512;
-    int64_t totalSamplesProcessed = 0;
+    std::atomic<int64_t> totalSamplesProcessed { 0 };
 
     // Simple metronome click synth state (audio thread only)
     double clickPhase = 0.0;
     double clickEnv = 0.0;
     double clickFreq = 1200.0;
-    int lastMetronomeBeatIndex = -1;
+    std::atomic<int> lastMetronomeBeatIndex { -1 };
 
     juce::AudioBuffer<float> scratchAudioBuffer;
     juce::MidiBuffer scratchMidiBuffer;

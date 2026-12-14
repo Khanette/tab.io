@@ -40,11 +40,56 @@ public:
         int totalNotesGenerated = 0;
     };
 
+    struct RiffOptions {
+        Provider provider = Provider::OfflineSmart;
+        juce::String geminiApiKey;
+        juce::String modelId = "gemini-2.5-flash";
+        juce::String customEndpointUrl = "http://localhost:11434/v1/chat/completions";
+        juce::String customModelName = "llama3.1";
+        int trackIndex = 0;
+        int rootPc = 4;             // 0=C .. 11=B
+        int scaleIndex = 1;         // Index into getScaleLibrary()
+        juce::String riffStyle = "Rock / Hard Rock";
+        int densityLevel = 1;       // 0 = Sparse / Groove, 1 = Balanced, 2 = Dense / Fast
+        bool followCompanionTracks = true;
+        juce::String userPrompt;
+        double temperature = 0.72;
+        std::vector<int> targetMeasures;
+        uint32_t randomSeed = 0;
+    };
+
+    struct StrumOptions {
+        Provider provider = Provider::OfflineSmart;
+        juce::String geminiApiKey;
+        juce::String modelId = "gemini-2.5-flash";
+        juce::String customEndpointUrl = "http://localhost:11434/v1/chat/completions";
+        juce::String customModelName = "llama3.1";
+        int trackIndex = 0;
+        int rootPc = 4;             // 0=C .. 11=B
+        int scaleIndex = 1;         // Index into getScaleLibrary()
+        juce::String progressionVibe = "Pop / Rock Classic";
+        juce::String customProgression; // Optional e.g. "Em - C - G - D"
+        juce::String strumPattern = "Campfire / Acoustic (D - D U - U D U)";
+        int patternId = 1;          // Explicit 1..10 pattern ID (language-independent!)
+        int chordsPerBar = 1;       // 1 = 1 chord/bar, 2 = 2 chords/bar (split on beat 3), 0 = Auto varied
+        int voicingStyle = 0;       // 0 = Open / Acoustic, 1 = Barre / Movable, 2 = Power Chords
+        int strumDuration = 32;     // Musical brush speed: 128, 64, 32, 16, 8, 4
+        bool showChordDiagrams = true;
+        bool followCompanionTracks = false;
+        juce::String userPrompt;
+        double temperature = 0.70;
+        std::vector<int> targetMeasures;
+        uint32_t randomSeed = 0;
+    };
+
     // Returns true if a measure contains zero audible notes (only rests / empty beats)
     static bool isMeasureEmpty(const Measure& meas);
 
     // Finds all 0-based empty measure indices in the given track
     static std::vector<int> findEmptyMeasures(const Track& track);
+
+    // Summarizes detected companion tracks & chord harmony across target measures for UI preview
+    static juce::String summarizeCompanionContext(const Song& song, int activeTrackIndex, const std::vector<int>& targetMeasures);
 
     // Shared Gemini API key & last selected model storage (AppData/tab.io/)
     static juce::File getSharedApiKeyFile();
@@ -58,6 +103,12 @@ public:
 
     // Composes/fills the requested measures using Offline Smart Engine, Ollama/OpenAI-compat, or Gemini Vision
     static Result generateFill(const Song& song, const juce::Image& scoreSnapshot, const Options& opts);
+
+    // Generates Guitar / Bass / Oud riffs in the chosen Key + Scale/Makam (aware of companion tracks!)
+    static Result generateRiff(const Song& song, const RiffOptions& opts);
+
+    // Generates scale-native chord progressions & rhythmic strumming patterns
+    static Result generateStrum(const Song& song, const StrumOptions& opts);
 };
 
 } // namespace notate

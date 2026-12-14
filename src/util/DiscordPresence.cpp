@@ -40,7 +40,10 @@ void DiscordPresenceManager::start() {
 }
 
 void DiscordPresenceManager::stop() {
-    stopRequested.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(stateMutex);
+        stopRequested.store(true, std::memory_order_release);
+    }
     wakeCv.notify_all();
     if (workerThread.joinable())
         workerThread.join();
@@ -52,6 +55,7 @@ void DiscordPresenceManager::applyConfig(const DiscordRpcConfig& cfg) {
         currentConfig = cfg;
         configDirty = true;
         activityDirty = true;
+        ++activityGeneration;
     }
     wakeCv.notify_all();
 }
@@ -63,7 +67,11 @@ void DiscordPresenceManager::updateActivity(const DiscordActivitySnapshot& snaps
         if (forceImmediate || snapshot != latestSnapshot) {
             latestSnapshot = snapshot;
             activityDirty = true;
-            notify = forceImmediate;
+            ++activityGeneration;
+            if (forceImmediate) {
+                immediateActivityRequested = true;
+                notify = true;
+            }
         }
     }
     if (notify)
@@ -316,9 +324,15 @@ bool DiscordPresenceManager::sendSetActivity(const DiscordRpcConfig& cfg, const 
         }
     }
 
-    // Discord caps details & state at 128 bytes
-    if (details.length() > 120) details = details.substring(0, 117) + "...";
-    if (state.length() > 120)   state = state.substring(0, 117) + "...";
+    // Discord strictly caps details & state at 128 UTF-8 bytes (important for Turkish / multi-byte titles!)
+    auto truncateUtf8 = [](juce::String s, size_t maxBytes) {
+        if (s.getNumBytesAsUTF8() <= maxBytes) return s;
+        while (s.isNotEmpty() && s.getNumBytesAsUTF8() + 3 > maxBytes)
+            s = s.dropLastCharacters(1);
+        return s + "...";
+    };
+    details = truncateUtf8(details, 126);
+    state = truncateUtf8(state, 126);
 
     activity->setProperty("details", details);
     activity->setProperty("state", state);
@@ -360,12 +374,15 @@ void DiscordPresenceManager::workerLoop() {
         DiscordActivitySnapshot snap;
         bool needConfig = false;
         bool needActivity = false;
+        bool immediateAct = false;
         bool forceReconn = false;
+        uint64_t snapGen = 0;
 
         {
             std::unique_lock<std::mutex> lk(stateMutex);
             wakeCv.wait_for(lk, std::chrono::milliseconds(1500), [&]() {
-                return stopRequested.load(std::memory_order_acquire) || configDirty || reconnectRequested;
+                return stopRequested.load(std::memory_order_acquire)
+                    || configDirty || reconnectRequested || immediateActivityRequested;
             });
             if (stopRequested.load(std::memory_order_acquire))
                 break;
@@ -374,8 +391,11 @@ void DiscordPresenceManager::workerLoop() {
             snap = latestSnapshot;
             needConfig = configDirty;
             needActivity = activityDirty;
+            immediateAct = immediateActivityRequested;
             forceReconn = reconnectRequested;
+            snapGen = activityGeneration;
             configDirty = false;
+            immediateActivityRequested = false;
             reconnectRequested = false;
         }
 
@@ -423,13 +443,14 @@ void DiscordPresenceManager::workerLoop() {
             continue;
         }
 
-        // Throttle SET_ACTIVITY pushes to avoid Discord IPC rate limits (~3s minimum unless config/reconnect forced)
+        // Throttle SET_ACTIVITY pushes to avoid Discord IPC rate limits (~2.5s minimum unless forced)
         auto now = std::chrono::steady_clock::now();
-        if (needActivity && (forceReconn || needConfig || (now - lastSendTime) >= std::chrono::milliseconds(2500))) {
+        if (needActivity && (forceReconn || needConfig || immediateAct || (now - lastSendTime) >= std::chrono::milliseconds(2500))) {
             if (sendSetActivity(cfg, snap)) {
                 lastSendTime = now;
                 std::lock_guard<std::mutex> lk(stateMutex);
-                activityDirty = false;
+                if (activityGeneration == snapGen)
+                    activityDirty = false;
             } else {
                 closePipe(false);
                 connState.store(ConnectionState::WaitingForDiscord, std::memory_order_release);

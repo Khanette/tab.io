@@ -573,11 +573,13 @@ std::unique_ptr<juce::AudioPluginInstance> VstHostManager::createPluginByIdentif
     if (desc)
         return createPluginInstance(*desc, sampleRate, blockSize, errorOut);
 
-    juce::File f(fileOrIdentifier);
-    if (f.exists()) {
-        juce::Array<juce::PluginDescription> found;
-        if (scanSingleFileOnMessageThread(f, found) && !found.isEmpty())
-            return createPluginInstance(found[0], sampleRate, blockSize, errorOut);
+    if (juce::File::isAbsolutePath(fileOrIdentifier)) {
+        juce::File f(fileOrIdentifier);
+        if (f.exists()) {
+            juce::Array<juce::PluginDescription> found;
+            if (scanSingleFileOnMessageThread(f, found) && !found.isEmpty())
+                return createPluginInstance(found[0], sampleRate, blockSize, errorOut);
+        }
     }
 
     errorOut = "VST/VST3 eklentisi bulunamadi: " + fileOrIdentifier;
@@ -601,9 +603,11 @@ void VstHostManager::openPluginWindow(juce::AudioProcessor* processor, const juc
     if (!editor)
         return;
 
-    auto win = std::make_unique<PluginEditorWindow>(title, editor, [this, processor]() {
-        juce::MessageManager::callAsync([this, processor]() {
-            closePluginWindow(processor);
+    std::weak_ptr<bool> weakAlive = aliveToken;
+    auto win = std::make_unique<PluginEditorWindow>(title, editor, [this, weakAlive, processor]() {
+        juce::MessageManager::callAsync([this, weakAlive, processor]() {
+            if (!weakAlive.expired())
+                closePluginWindow(processor);
         });
     });
     openWindows[processor] = std::move(win);

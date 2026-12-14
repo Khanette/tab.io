@@ -16,7 +16,7 @@ void ChordDialogComponent::InteractiveDiagramBox::setState(const std::vector<int
     int nStr = std::max(1, track.getStringCount());
     if (static_cast<int>(frets.size()) != nStr)
         frets.resize(static_cast<size_t>(nStr), -1);
-    baseFret = std::clamp(baseFretIn, 1, std::max(1, track.fretCount - 3));
+    baseFret = std::clamp(baseFretIn, 1, std::max(1, track.fretCount - 4));
     rootPc = ((rootPcIn % 12) + 12) % 12;
     repaint();
 }
@@ -81,10 +81,10 @@ void ChordDialogComponent::InteractiveDiagramBox::paint(juce::Graphics& g) {
         g.setColour(juce::Colour(0xffbfc7d6).withAlpha(0.72f));
         g.drawLine(x, gridRect.getY(), x, gridRect.getBottom(), thick);
 
-        // Open string note name at bottom
+        // Open string note name at bottom (capo-aware)
         g.setColour(theme::textSecondary);
         g.setFont(juce::Font(11.5f, juce::Font::bold));
-        g.drawText(midiNoteToName(track.stringTuning[static_cast<size_t>(sIdx)]),
+        g.drawText(midiNoteToName(track.getMidiNoteFor(sIdx, 0)),
                    static_cast<int>(x - 16), static_cast<int>(gridRect.getBottom() + 5),
                    32, 18, juce::Justification::centred);
     }
@@ -162,7 +162,7 @@ void ChordDialogComponent::InteractiveDiagramBox::mouseDown(const juce::MouseEve
     } else if (e.position.y <= gridRect.getBottom()) {
         int relRow = std::clamp(static_cast<int>(std::floor((e.position.y - gridRect.getY()) / std::max(1.0f, fretStep))),
                                 0, numFretRows - 1);
-        int clickedFret = baseFret + relRow;
+        int clickedFret = std::clamp(baseFret + relRow, 1, std::max(1, track.fretCount));
         if (frets[static_cast<size_t>(sIdx)] == clickedFret)
             frets[static_cast<size_t>(sIdx)] = -1; // Clicking same dot mutes string
         else
@@ -252,6 +252,7 @@ ChordDialogComponent::ChordDialogComponent(
             qualityListBox.selectRow(selectedQualityIdx, false, true);
             bassCombo.setSelectedId(selectedBassPc < 0 ? 1 : (selectedBassPc + 2), juce::dontSendNotification);
             nameEditor.setText(det.name, false);
+            diagramBox.setState(currentFrets, currentBaseFret, selectedRootPc);
         }
         refreshDetectedInfo();
         if (onAudition) onAudition(currentFrets, std::max(4, strumSpeedCombo.getSelectedId()));
@@ -277,7 +278,7 @@ ChordDialogComponent::ChordDialogComponent(
 
     baseFretLbl.setText(i18n::tr("Base Fret:", "Başlangıç Perdesi:"), juce::dontSendNotification);
     baseFretSlider.setSliderStyle(juce::Slider::IncDecButtons);
-    baseFretSlider.setRange(1, std::max(1, track.fretCount - 3), 1);
+    baseFretSlider.setRange(1, std::max(1, track.fretCount - 4), 1);
     baseFretSlider.setValue(1, juce::dontSendNotification);
     baseFretSlider.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 36, 22);
     baseFretSlider.onValueChange = [this]() {

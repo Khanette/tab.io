@@ -76,17 +76,19 @@ void FretboardComponent::showKeyPopupMenu() {
     for (int pc = 0; pc < 12; ++pc)
         menu.addItem(pc + 1, pitchClassKeyDisplay(pc), true, scaleEnabled && pc == scaleRootPc);
 
+    juce::Component::SafePointer<FretboardComponent> safeThis(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&keyDropBtn),
-                       [this](int res) {
+                       [safeThis](int res) {
+        if (!safeThis) return;
         if (res >= 1 && res <= 12) {
-            scaleRootPc = res - 1;
-            scaleEnabled = true;
-            scaleToggleBtn.setToggleState(true, juce::dontSendNotification);
-            updateScaleDropdownLabels();
-            updateScaleInfoText();
-            repaint();
-            if (onScaleChanged)
-                onScaleChanged(scaleRootPc, scaleIndex, scaleEnabled);
+            safeThis->scaleRootPc = res - 1;
+            safeThis->scaleEnabled = true;
+            safeThis->scaleToggleBtn.setToggleState(true, juce::dontSendNotification);
+            safeThis->updateScaleDropdownLabels();
+            safeThis->updateScaleInfoText();
+            safeThis->repaint();
+            if (safeThis->onScaleChanged)
+                safeThis->onScaleChanged(safeThis->scaleRootPc, safeThis->scaleIndex, safeThis->scaleEnabled);
         }
     });
 }
@@ -141,25 +143,27 @@ void FretboardComponent::showScalePopupMenu() {
         addMakams();
     }
 
+    juce::Component::SafePointer<FretboardComponent> safeThis(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&scaleDropBtn),
-                       [this](int res) {
+                       [safeThis](int res) {
+        if (!safeThis) return;
         if (res == 999) {
-            scaleEnabled = false;
-            scaleToggleBtn.setToggleState(false, juce::dontSendNotification);
-            updateScaleDropdownLabels();
-            updateScaleInfoText();
-            repaint();
-            if (onScaleChanged)
-                onScaleChanged(scaleRootPc, scaleIndex, scaleEnabled);
+            safeThis->scaleEnabled = false;
+            safeThis->scaleToggleBtn.setToggleState(false, juce::dontSendNotification);
+            safeThis->updateScaleDropdownLabels();
+            safeThis->updateScaleInfoText();
+            safeThis->repaint();
+            if (safeThis->onScaleChanged)
+                safeThis->onScaleChanged(safeThis->scaleRootPc, safeThis->scaleIndex, safeThis->scaleEnabled);
         } else if (res >= 1 && res <= static_cast<int>(getScaleLibrary().size())) {
-            scaleIndex = res - 1;
-            scaleEnabled = true;
-            scaleToggleBtn.setToggleState(true, juce::dontSendNotification);
-            updateScaleDropdownLabels();
-            updateScaleInfoText();
-            repaint();
-            if (onScaleChanged)
-                onScaleChanged(scaleRootPc, scaleIndex, scaleEnabled);
+            safeThis->scaleIndex = res - 1;
+            safeThis->scaleEnabled = true;
+            safeThis->scaleToggleBtn.setToggleState(true, juce::dontSendNotification);
+            safeThis->updateScaleDropdownLabels();
+            safeThis->updateScaleInfoText();
+            safeThis->repaint();
+            if (safeThis->onScaleChanged)
+                safeThis->onScaleChanged(safeThis->scaleRootPc, safeThis->scaleIndex, safeThis->scaleEnabled);
         }
     });
 }
@@ -241,7 +245,9 @@ void FretboardComponent::updateScaleBarVisibility() {
     scaleInfoLabel.setVisible(showScaleBar);
 }
 
-void FretboardComponent::setTrackAndBeat(const Track* trackPtr, const Beat* activeBeatPtr, int selectedString) {
+void FretboardComponent::setTrackAndBeat(const Track* trackPtr, const Beat* activeBeatPtr, int selectedString, bool forceRepaint) {
+    if (!forceRepaint && track == trackPtr && activeBeat == activeBeatPtr && activeString == selectedString)
+        return;
     bool wasPerc = (track && track->isPercussion);
     bool modeChanged = (track == nullptr) != (trackPtr == nullptr)
                     || (trackPtr && wasPerc != trackPtr->isPercussion);
@@ -645,7 +651,7 @@ void FretboardComponent::paint(juce::Graphics& g) {
             g.setColour(isOud ? juce::Colour(0xfff0dcc0) : theme::textPrimary.withAlpha(0.9f));
         }
         g.setFont(juce::Font(13.0f, juce::Font::bold));
-        g.drawText(midiNoteToName(track->stringTuning[static_cast<size_t>(s)]),
+        g.drawText(midiNoteToName(track->getMidiNoteFor(s, 0)),
                    lblRect.toNearestInt(), juce::Justification::centred);
     }
 
@@ -688,6 +694,7 @@ void FretboardComponent::paint(juce::Graphics& g) {
     if (activeBeat && !activeBeat->isRest) {
         for (const auto& note : activeBeat->notes) {
             if (note.stringIndex < 0 || note.stringIndex >= numStrings) continue;
+            if (note.fret < 0 || note.fret > totalFrets) continue;
             float sy = padTop + 9.0f + note.stringIndex * strGap;
             float nx = (note.fret == 0)
                 ? (padL - 2.0f)
@@ -719,6 +726,7 @@ void FretboardComponent::mouseMove(const juce::MouseEvent& e) {
     if (!track || !track->isPercussion) {
         if (hoveredDrumMidi != -1) {
             hoveredDrumMidi = -1;
+            setMouseCursor(juce::MouseCursor::NormalCursor);
             repaint();
         }
         return;

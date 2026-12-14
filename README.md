@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-Early%20Alpha%20(v0.2.0)-f2a93b?style=for-the-badge" alt="Early Alpha" />
+  <img src="https://img.shields.io/badge/status-Early%20Alpha%20(v0.3.0)-f2a93b?style=for-the-badge" alt="Early Alpha" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-5992ff?style=for-the-badge" alt="Windows x64" />
   <img src="https://img.shields.io/badge/C%2B%2B17-JUCE%207.0.12-34c77b?style=for-the-badge" alt="C++17 + JUCE 7" />
   <img src="https://img.shields.io/badge/VST2%20%2F%20VST3-Real--Time%20Host-75b8ff?style=for-the-badge" alt="VST2/VST3 Host" />
@@ -18,9 +18,9 @@
 > [!WARNING]
 > **Early Version / Active Development (Erken Sürüm — Geliştirme Aşamasında)**
 >
-> **EN:** `tab.io` is currently in an **early preview stage (`v0.2.0-alpha`)** and is **actively being developed**. New features, UI refinements, notation improvements, and bug fixes are continuously being added. You may encounter rough edges or unfinished behaviors — feedback and issue reports are always welcome!
+> **EN:** `tab.io` is currently in an **early preview stage (`v0.3.0-alpha`)** and is **actively being developed**. New features, UI refinements, notation improvements, and bug fixes are continuously being added. You may encounter rough edges or unfinished behaviors — feedback and issue reports are always welcome!
 >
-> **TR:** `tab.io` şu anda **erken geliştirme aşamasında (`v0.2.0-alpha`)** olup **aktif olarak geliştirilmeye devam edilmektedir**. Yeni özellikler, arayüz iyileştirmeleri ve hata düzeltmeleri düzenli olarak eklenmektedir. Erken sürüm olduğu için ufak eksikler veya hatalarla karşılaşabilirsiniz — geri bildirimleriniz ve hata bildirimleriniz her zaman değerlidir!
+> **TR:** `tab.io` şu anda **erken geliştirme aşamasında (`v0.3.0-alpha`)** olup **aktif olarak geliştirilmeye devam edilmektedir**. Yeni özellikler, arayüz iyileştirmeleri ve hata düzeltmeleri düzenli olarak eklenmektedir. Erken sürüm olduğu için ufak eksikler veya hatalarla karşılaşabilirsiniz — geri bildirimleriniz ve hata bildirimleriniz her zaman değerlidir!
 
 ---
 
@@ -46,18 +46,23 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 - **Per-Track Instrument + 4-Slot FX Chain (`AudioProcessorGraph`)**: Load any VST2 or VST3 instrument and up to 4 real-time effects per track with native plugin GUI windows, bypass toggles, live stereo metering, and full plugin preset/state persistence inside project files (`.tabio`).
 - **Cached VST Scanner & Manager**: Scans standard VST3/VST2 directories plus custom folders, or lets you load a specific `.vst3` / `.dll` file directly.
 - **WAV Audio Export (`Ctrl+E`)**: Render your song straight through your active VST instruments and FX chains to **16 / 24 / 32-bit WAV** (44.1–96 kHz), with both Fast Offline and **1x Real-Time** (Kontakt DFD-friendly) render modes, tail padding, and optional normalization.
-- **Guitar VST Articulation & Keyswitch Mapper**: Built-in 1:1 presets for **Orange Tree Evolution** (Velocity Ranges + MIDI Guitar per-string mode), **Impact Soundworks Shreddage 3** (TACT Keyswitches `C-1..A-1` & Velocity Split), **Ample Guitar**, and **Odin II**, plus full custom keyswitch, pitch-bend range, CC#1 vibrato, and CC#64 let-ring mapping.
+- **Guitar VST Articulation, Keyswitch & MPE Mapper**: Built-in 1:1 presets for **Orange Tree Evolution** (Velocity Ranges + MIDI Guitar per-string mode), **Impact Soundworks Shreddage 3** (TACT Keyswitches `C-1..A-1` & Velocity Split), **Ample Guitar**, and **Odin II**, plus **Full MPE Polyphonic Expression** (Master Ch 1 + isolated Member Ch 2–16 + MCM RPN 0,6 + automatic RPN 0,0 Pitch Bend Range up to `±48` semitones), CC#1 vibrato, and CC#64 let-ring mapping.
+- **Editable Drum MIDI Register & 12 Built-In Presets**: Customize every drum piece's output MIDI note with live VST pad auditioning, plus 1-click presets for **General MIDI (Default)**, **GetGood Drums Native (Invasion / P4 / Matt Halpern)**, **GetGood Drums M&M / OKW**, **Soundblind Drums Counterkit**, **6 MixWave Drum Libraries** (Gojira I & II, Sleep Token II, Jay Weinberg / Lorna Shore, Luke Holland / Royster / Pridgen, Turnstile Daniel Fang, Brooks Wackerman / Mike Mangini), **Superior Drummer 3 / EZdrummer**, and **Addictive Drums 2**.
 
 ### Guitar Pro-Style Dual Score Editor (Standard Notation + TAB + Drums)
 - **Welcome Start Page**: Clean Guitar Pro 8-inspired start screen with Recent Files, Local Files, Templates, Examples, and live sheet preview.
 - **Full Multi-Instrument Support**: 6/7/8-string guitars (Standard E, Drop D, Eb, D Standard, Drop C, Open G/D, DADGAD, custom per-string tuning, capo), 4/5-string bass guitars, **Turkish & Arabic Fretless Oud (Ud)** (with authentic double-course fretless neck, rosette, and Bolahenk / Arabic tunings), and full **GM Drums / Percussion (Ch 10)** with percussion noteheads (`X`, `⊗`, `◇`).
 - **Track Inspector with Instrument Icons & Drag-and-Drop Reordering**: Custom vector icons per instrument type (Guitar, Acoustic, Bass, Oud, Drums, Keys, Vocals), right-click track management, and smooth drag-and-drop track reordering (moving both tracks and their loaded VST chains together).
+- **Interactive Bend & Pitch Curve Studio (`B`)**: Guitar Pro 8-style visual bend curve editor (12-column × ¼-tone grid up to 3 full steps / +6 semitones) with draggable control points, S-curve finger-push feel, peak finger vibrato, live VST audition with animated playhead sweep, and integrated **Standard / Per-String MIDI Guitar / MPE** output routing (`~100 Hz` 14-bit pitch-wheel automation with zero release-tail snap-back!).
+- **Inline DAW Velocity Lane (`Ctrl+Shift+L`)**: Dedicated per-note velocity lane directly beneath every tab system (color-coded `1–127`, aligned to every note & multi-note chord/drum hit). Drag any stem up/down, sweep horizontally to paint velocity curves, hold `Shift` to lock a single note, or select multiple notes (`Ctrl+A` / range) to raise/lower **all selected velocities together** while preserving relative dynamics.
+- **Swing Feel & Groove Module (`Ctrl+Shift+W`)**: Non-destructive, tempo-independent **8th (1/8)** and **16th (1/16)** swing generator (`50%–75%`) with live visual groove grid, musical presets (*Classic Blues Shuffle*, *Jazz Swing*, *MPC/Funk 16th Pocket*, *Neo-Soul*, *Hard Boogie*), upbeat velocity feel, automatic groove gate, live Play preview, and Guitar Pro-style measure swing badges — works on **exact selected notes** or **measure ranges / all tracks**.
 - **Humanize Performance Module (`Ctrl+Shift+H`)**: Studio-grade humanizer with 5 feel presets (*Tight Studio / Metal*, *Natural Rock / Groove*, *Acoustic*, *Live Drummer*, *Loose Jazz / Blues*), VST articulation-safe velocity variation, groove/backbeat accents, micro-timing jitter & rush/laid-back pocket, note gate variation, chord micro-spread, and one-click **Reset / Quantize**.
 - **Rich Guitar Techniques & Multi-Note Editing**:
   - Cross-measure **Ties (`L`)** — pressing `L` on any empty beat automatically searches backwards on that string (even across barlines) and extends the note up to the cursor!
   - Cross-measure **Hammer-On / Pull-Off (`H`)** and **Slides (`S`)** (both visually across barlines/system breaks and in legato playback).
-  - **Bends** (`B` cycle: Full → Bend & Release → Half → Off; `Shift+B` instant remove), **Palm Mute (`P`)**, **Dead Note (`X`)**, **Vibrato (`V`)**, **Natural & Pinch Harmonics (`F`/`N`)**, **Let Ring (`I`)**, **Ghost Note (`O`)**, **Accent**, and **Dynamics** (`ppp`–`fff`).
-  - **Multi-note selection** support for articulations, copy/paste, and **`Ctrl+Shift+C`** Copy All Tracks / Paste All Tracks.
+  - **Bends** (`B` opens the interactive Bend & Pitch Curve Editor; `Shift+B` instant remove), **Palm Mute (`P`)**, **Dead Note (`X`)**, **Vibrato (`V`)**, **Natural & Pinch Harmonics (`F`/`N`)**, **Let Ring (`I`)**, **Ghost Note (`O`)**, **Accent**, and **Dynamics** (`ppp`–`fff`).
+  - Distinct **`Backspace`** (replace note with rest) vs **`Delete`** (completely delete notes & rests), **Multi-note selection** for articulations, copy/paste, and **`Ctrl+Shift+C`** Copy All Tracks / Paste All Tracks.
+  - Unsaved changes indicator (`*` on filename in window title) and save confirmation prompt before exiting.
 - **Guitar Pro Chord Library & Strum Duration (`A`)**: Interactive chord diagram builder & library with live VST audition, mini chord diagrams above the staff, and musical note-value brush/strum speed (`1/128` to `1/4`) for Downstrum (`D`) and Upstrum (`U`).
 
 ### Interactive Fretboard, Oud Neck, Scale / Makam Overlay, Find Scale & Drum Kit Map
@@ -66,7 +71,9 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 - **Find Scale (`Ctrl+Shift+K`)**: Analyzes notes in selected measures or the entire track and ranks the best matching scales (or Turkish Makams on Oud tracks!) with `%` match accuracy.
 - **Interactive GM Drum Kit Map**: Automatically switches the bottom fretboard into a color-coded clickable GM Drum Kit Map (Kick, Snare, Hi-Hat, Toms, Cymbals, Percussion) whenever a drum track is selected.
 
-### Extras, AI & File Formats
+### Extras, AI Composition Tools & File Formats
+- **AI Riff Generator (`Ctrl+Shift+R`)**: Generates scale/makam-locked riffs for Guitar, Bass, and Oud (Offline Smart Music Engine + optional Gemini / Ollama), automatically locking harmonically & rhythmically to companion tracks!
+- **AI Strum & Chord Progression Generator (`Ctrl+Shift+T`)**: Generates authentic 10-pattern rhythmic strumming grooves (Campfire, Pop Chuck, 16th Indie, Boom-Chicka, Rock Push, Funk Scratch, Ballad Arpeggio, Metal Gallop, Reggae Skank, Anatolian Rasgueado) with optional **companion-track harmony detection** (builds chord progressions from notes in Bass/Lead/Oud tracks!).
 - **Fill with AI (`Ctrl+Shift+G`)**: Optional Gemini Vision-powered musical tab continuation / gap filler that respects key, rhythm, guitar ergonomics, and harmonic context across tracks (undoable with `Ctrl+Z`).
 - **Built-in Discord Rich Presence**: Native Windows IPC integration showing current song, active track/VST, and play/edit status (toggleable under **Settings → Discord Rich Presence**).
 - **Live Bilingual UI (English & Turkish)**: Switch instantly between English (default) and Turkish via **Settings → Language**.
@@ -92,7 +99,7 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 | `+` / `-` | Shorten / lengthen note duration (`1/4` ↔ `1/8`, etc.) |
 | `.` / `/` / `R` | Dotted note / Triplet / Rest |
 | `L` | Smart Tie — automatically extends previous note on string to cursor (cross-measure!) |
-| `B` / `Shift + B` | Cycle Bend (Full → Bend & Release → Half → None) / Remove Bend |
+| `B` / `Shift + B` | Open **Bend & Pitch Curve Editor (VST / MPE)** / Remove Bend |
 | `H` / `S` | Hammer-On & Pull-Off / Slide (supports cross-measure connections) |
 | `P` / `X` / `V` | Palm Mute / Dead Note (`X`) / Vibrato (`~`) |
 | `F` (or `N`) / `I` / `O` | Harmonic (`N.H.` → `P.H.`) / Let Ring / Ghost Note |
@@ -101,10 +108,13 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 | `Alt + Up / Down` | Move note to adjacent string keeping identical pitch |
 | `Shift + Up / Down` | Transpose selected note(s) ±1 semitone |
 | `Alt + Shift + Up / Down` | Transpose selected note(s) **±1 octave (±12 semitones)** with smart string remapping |
+| `Ctrl + Shift + L` | Toggle **Inline Velocity Lane** below staff |
+| `Ctrl + Shift + W` | Open **Swing Feel & Groove** module (8th / 16th, selected notes or measures) |
 | `Ctrl + Shift + H` | Open **Humanize Performance** dialog (velocity, groove, timing, gate, pocket) |
-| `Delete` / `Insert` | Clear note/selection / Insert beat |
-| `Ctrl + Shift + X` | Delete current measure (`Ctrl + Z` undoable) |
+| `Backspace` / `Delete` | Replace note(s) with rest / Delete beats & rests completely |
+| `Insert` / `Ctrl + Shift + X` | Insert beat / Delete current measure (`Ctrl + Z` undoable) |
 | `Ctrl + Shift + K` | **Find Scale** on fretboard from written notes |
+| `Ctrl + Shift + R` / `Ctrl + Shift + T` | **AI Riff Generator** / **AI Strum & Chord Progression Generator** |
 | `Ctrl + Shift + G` | **Fill with AI** |
 | `Ctrl + E` | Export audio to `.wav` via active VST chain |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |

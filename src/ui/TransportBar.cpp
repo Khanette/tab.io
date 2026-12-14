@@ -165,6 +165,43 @@ void TransportIconButton::drawIcon(juce::Graphics& g, juce::Rectangle<float> are
             break;
         }
 
+        case TransportIcon::AiRiff: {
+            // Crisp electric riff lightning bolt + subtle sparkle dot
+            juce::Path bolt;
+            bolt.startNewSubPath(cx + 1.2f, cy - 6.8f);
+            bolt.lineTo(cx - 4.6f, cy + 0.8f);
+            bolt.lineTo(cx - 0.3f, cy + 0.8f);
+            bolt.lineTo(cx - 1.6f, cy + 6.8f);
+            bolt.lineTo(cx + 4.6f, cy - 1.0f);
+            bolt.lineTo(cx + 0.3f, cy - 1.0f);
+            bolt.closeSubPath();
+            g.setColour(juce::Colours::white);
+            g.fillPath(bolt);
+            g.setColour(juce::Colour(0xffa7f3d0));
+            g.fillEllipse(cx + 3.6f, cy - 6.4f, 2.6f, 2.6f);
+            break;
+        }
+
+        case TransportIcon::AiStrum: {
+            // Crisp dual Down/Up strum brush arrows
+            g.setColour(juce::Colours::white);
+            // Left arrow (downstrum sweep)
+            float lx = cx - 3.2f;
+            g.drawLine(lx, cy - 5.6f, lx, cy + 3.4f, 1.75f);
+            juce::Path dHead;
+            dHead.addTriangle(lx, cy + 6.5f, lx - 3.0f, cy + 2.2f, lx + 3.0f, cy + 2.2f);
+            g.fillPath(dHead);
+
+            // Right arrow (upstrum sweep)
+            float rx = cx + 3.4f;
+            g.setColour(juce::Colour(0xfffef3c7));
+            g.drawLine(rx, cy - 3.4f, rx, cy + 5.6f, 1.75f);
+            juce::Path uHead;
+            uHead.addTriangle(rx, cy - 6.5f, rx - 3.0f, cy - 2.2f, rx + 3.0f, cy - 2.2f);
+            g.fillPath(uHead);
+            break;
+        }
+
         case TransportIcon::ImportPdf: {
             // Crisp document page with folded corner + lines
             g.setColour(theme::accentCyan);
@@ -272,6 +309,8 @@ TransportBar::TransportBar() {
     styleBtn(metroBtn, true);
     styleBtn(auditionBtn, true);
     styleBtn(notationBtn, true);
+    styleBtn(aiRiffBtn);
+    styleBtn(aiStrumBtn);
     styleBtn(aiFillBtn);
     styleBtn(wavBtn);
     styleBtn(pdfImgBtn);
@@ -280,6 +319,10 @@ TransportBar::TransportBar() {
 
     playBtn.setSolidFill(true);
     playBtn.setAccentColour(theme::accentBlue);
+    aiRiffBtn.setSolidFill(true);
+    aiRiffBtn.setAccentColour(juce::Colour(0xff0d9488));
+    aiStrumBtn.setSolidFill(true);
+    aiStrumBtn.setAccentColour(juce::Colour(0xffd97706));
     aiFillBtn.setSolidFill(true);
     aiFillBtn.setAccentColour(juce::Colour(0xff6b78f5));
     wavBtn.setSolidFill(true);
@@ -294,6 +337,8 @@ TransportBar::TransportBar() {
     loopBtn.onClick     = [this]() { if (onLoopChanged) onLoopChanged(loopBtn.getToggleState()); };
     metroBtn.onClick    = [this]() { if (onMetronomeChanged) onMetronomeChanged(metroBtn.getToggleState()); };
     notationBtn.onClick = [this]() { if (onNotationToggle) onNotationToggle(notationBtn.getToggleState()); };
+    aiRiffBtn.onClick   = [this]() { if (onAiRiff) onAiRiff(); };
+    aiStrumBtn.onClick  = [this]() { if (onAiStrum) onAiStrum(); };
     aiFillBtn.onClick   = [this]() { if (onAiFill) onAiFill(); };
     wavBtn.onClick      = [this]() { if (onExportWav) onExportWav(); };
     pdfImgBtn.onClick   = [this]() { if (onOpenPdfImageImport) onOpenPdfImageImport(); };
@@ -356,7 +401,7 @@ TransportBar::TransportBar() {
     for (auto* c : std::initializer_list<juce::Component*>{
         &rewindBtn, &playBtn, &stopBtn, &loopBtn, &metroBtn,
         &posLabel, &bpmCaption, &bpmSlider, &timeSigCombo,
-        &auditionBtn, &notationBtn, &zoomSlider, &aiFillBtn, &wavBtn, &pdfImgBtn, &vstMgrBtn, &audioBtn
+        &auditionBtn, &notationBtn, &zoomSlider, &aiRiffBtn, &aiStrumBtn, &aiFillBtn, &wavBtn, &pdfImgBtn, &vstMgrBtn, &audioBtn
     }) {
         addAndMakeVisible(c);
     }
@@ -372,6 +417,10 @@ void TransportBar::applyLanguage() {
     metroBtn.setTooltip(i18n::tr("Toggle Metronome Click", "Metronom (Click)"));
     auditionBtn.setTooltip(i18n::tr("Live Audition - Hear VST sound while writing notes", "Canlı Dinleme - Nota yazarken VST sesini çal"));
     notationBtn.setTooltip(i18n::tr("Show Standard Notation + Tablature", "Standart Porte + Tab Görünümü"));
+    aiRiffBtn.setTooltip(i18n::tr("AI Riff Generator (Guitar / Bass / Oud) - Follows scale & companion tracks  [Ctrl+Shift+R]",
+                                  "AI Riff Üretici (Gitar / Bas / Ud) - Seçili dizi & diğer kanallara uyumlu  [Ctrl+Shift+R]"));
+    aiStrumBtn.setTooltip(i18n::tr("AI Strum & Chord Progression Generator  [Ctrl+Shift+T]",
+                                   "AI Strum & Akor Yürüyüşü Üretici  [Ctrl+Shift+T]"));
     aiFillBtn.setTooltip(i18n::tr("Fill with AI - Complete empty measures automatically  [Ctrl+Shift+G]", "AI ile Doldur - Aradaki boş ölçüleri otomatik tamamla  [Ctrl+Shift+G]"));
     wavBtn.setTooltip(i18n::tr("Export Tab Audio as WAV from VST  [Ctrl+E]", "VST Sesini WAV Olarak Dışa Aktar  [Ctrl+E]"));
     pdfImgBtn.setTooltip(i18n::tr("Import Sheet Music or Tab from PDF / Image", "PDF veya Görselden Nota / Tab İçe Aktar"));
@@ -424,6 +473,10 @@ void TransportBar::setLoopState(bool enabled) {
     loopBtn.setToggleState(enabled, juce::dontSendNotification);
 }
 
+void TransportBar::setShowNotation(bool show) {
+    notationBtn.setToggleState(show, juce::dontSendNotification);
+}
+
 void TransportBar::paint(juce::Graphics& g) {
     g.fillAll(theme::bgPanel);
     g.setColour(theme::borderSubtle);
@@ -443,8 +496,11 @@ void TransportBar::paint(juce::Graphics& g) {
     g.setColour(playingState ? theme::accentGreen : theme::accentGreen.withAlpha(0.75f));
     g.fillEllipse(posBounds.getX() + 6.0f, posBounds.getCentreY() - 3.0f, 6.0f, 6.0f);
 
-    // Master peak meter at right edge
-    auto meterArea = juce::Rectangle<float>(static_cast<float>(getWidth() - 78), 16.0f, 66.0f, 14.0f);
+    // Master peak meter at right edge (syncs cleanly with compact resized() layout)
+    const bool compact = (getWidth() < 1180);
+    auto meterArea = compact
+        ? juce::Rectangle<float>(static_cast<float>(getWidth() - 60), 16.0f, 48.0f, 14.0f)
+        : juce::Rectangle<float>(static_cast<float>(getWidth() - 78), 16.0f, 66.0f, 14.0f);
     g.setColour(theme::bgDarkest);
     g.fillRoundedRectangle(meterArea, 3.0f);
     float fillW = meterArea.getWidth() * std::clamp(masterLevel, 0.0f, 1.0f);
@@ -460,29 +516,33 @@ void TransportBar::paint(juce::Graphics& g) {
 void TransportBar::resized() {
     dividerXs.clear();
     auto r = getLocalBounds().reduced(10, 7);
+    const bool compact = (getWidth() < 1180);
+    const int gap = compact ? 3 : 5;
 
     // Transport icons: Rewind | Play/Pause | Stop | Loop | Metronome
-    rewindBtn.setBounds(r.removeFromLeft(34)); r.removeFromLeft(4);
-    playBtn.setBounds(r.removeFromLeft(42));   r.removeFromLeft(4);
-    stopBtn.setBounds(r.removeFromLeft(34));   r.removeFromLeft(6);
+    rewindBtn.setBounds(r.removeFromLeft(compact ? 30 : 34)); r.removeFromLeft(compact ? 3 : 4);
+    playBtn.setBounds(r.removeFromLeft(compact ? 36 : 42));   r.removeFromLeft(compact ? 3 : 4);
+    stopBtn.setBounds(r.removeFromLeft(compact ? 30 : 34));   r.removeFromLeft(compact ? 4 : 6);
     dividerXs.push_back(static_cast<float>(r.getX()));
-    r.removeFromLeft(7);
-    loopBtn.setBounds(r.removeFromLeft(34));   r.removeFromLeft(4);
-    metroBtn.setBounds(r.removeFromLeft(34));  r.removeFromLeft(12);
+    r.removeFromLeft(compact ? 5 : 7);
+    loopBtn.setBounds(r.removeFromLeft(compact ? 30 : 34));   r.removeFromLeft(compact ? 3 : 4);
+    metroBtn.setBounds(r.removeFromLeft(compact ? 30 : 34));  r.removeFromLeft(compact ? 7 : 12);
 
-    posLabel.setBounds(r.removeFromLeft(128)); r.removeFromLeft(10);
+    posLabel.setBounds(r.removeFromLeft(compact ? 102 : 128)); r.removeFromLeft(compact ? 6 : 10);
 
-    bpmCaption.setBounds(r.removeFromLeft(36)); r.removeFromLeft(4);
-    bpmSlider.setBounds(r.removeFromLeft(100));  r.removeFromLeft(8);
-    timeSigCombo.setBounds(r.removeFromLeft(64)); r.removeFromLeft(10);
+    bpmCaption.setBounds(r.removeFromLeft(compact ? 30 : 36)); r.removeFromLeft(3);
+    bpmSlider.setBounds(r.removeFromLeft(compact ? 76 : 100));  r.removeFromLeft(compact ? 5 : 8);
+    timeSigCombo.setBounds(r.removeFromLeft(compact ? 56 : 64)); r.removeFromLeft(compact ? 6 : 10);
 
     // Right side tools + meter space
-    r.removeFromRight(84); // Space for master peak meter
-    audioBtn.setBounds(r.removeFromRight(36));   r.removeFromRight(5);
-    vstMgrBtn.setBounds(r.removeFromRight(66));  r.removeFromRight(5);
-    pdfImgBtn.setBounds(r.removeFromRight(66));  r.removeFromRight(5);
-    wavBtn.setBounds(r.removeFromRight(68));     r.removeFromRight(5);
-    aiFillBtn.setBounds(r.removeFromRight(56));  r.removeFromRight(8);
+    r.removeFromRight(compact ? 64 : 84); // Space for master peak meter
+    audioBtn.setBounds(r.removeFromRight(compact ? 32 : 36));   r.removeFromRight(gap);
+    vstMgrBtn.setBounds(r.removeFromRight(compact ? 56 : 66));  r.removeFromRight(gap);
+    pdfImgBtn.setBounds(r.removeFromRight(compact ? 56 : 66));  r.removeFromRight(gap);
+    wavBtn.setBounds(r.removeFromRight(compact ? 58 : 68));     r.removeFromRight(gap);
+    aiFillBtn.setBounds(r.removeFromRight(compact ? 48 : 56));  r.removeFromRight(gap);
+    aiStrumBtn.setBounds(r.removeFromRight(compact ? 68 : 80)); r.removeFromRight(gap);
+    aiRiffBtn.setBounds(r.removeFromRight(compact ? 60 : 70));  r.removeFromRight(compact ? 5 : 8);
 
     // Middle view controls: Live Audition | Staff+Tab | Zoom
     if (r.getWidth() >= 76) {

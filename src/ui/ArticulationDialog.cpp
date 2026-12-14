@@ -13,7 +13,7 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
     presetCombo.addItem("Ample Guitar (Keyswitches C0-G0)", 6);
     presetCombo.addItem("Odin II / Metal Guitar", 7);
     presetCombo.addItem("Standard (Pitch Bend + CC)", 8);
-    presetCombo.addItem("Oud / Ud (Natural Dynamics + Fretless Bend)", 9);
+    presetCombo.addItem("Oud / Ud (Kontakt +1 Oct, Natural Dynamics)", 9);
     presetCombo.onChange = [this]() {
         switch (presetCombo.getSelectedId()) {
             case 1: loadFromMap(ArticulationMap::createOrangeTreeEvolutionVelocity()); break;
@@ -60,7 +60,7 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
     octaveCombo.addItem("0 (Standard Guitar Pitch)", 2);
     octaveCombo.addItem("+1 Octave (+12 semitones)", 3);
 
-    pbRangeSlider.setRange(1, 24, 1);
+    pbRangeSlider.setRange(1, 48, 1);
     pbRangeSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 44, 22);
 
     strumSpreadSlider.setRange(0.008, 0.085, 0.002);
@@ -331,6 +331,384 @@ void ArticulationDialogComponent::resized() {
     ksRow(strumSpreadLbl, strumSpreadSlider);
     ksRow(pmGateLbl, pmGateSlider);
     ksRow(vibDepthLbl, vibDepthSlider);
+}
+
+//==============================================================================
+// DrumMapDialogComponent
+//==============================================================================
+static juce::String formatDrumMidiLabel(int midi) {
+    int m = std::clamp(midi, 0, 127);
+    return juce::String(m).paddedLeft(' ', 3) + "  |  " + midiNoteToKontaktName(m) + " (Kontakt) / " + midiNoteToName(m);
+}
+
+DrumMapDialogComponent::PieceRow::PieceRow(const DrumPieceInfo& infoIn,
+                                           std::function<void(int, int)> onChangeCb,
+                                           std::function<void(int)> onTestCb)
+    : info(infoIn), onChange(std::move(onChangeCb)), onTest(std::move(onTestCb)) {
+    for (int n = 0; n <= 127; ++n)
+        noteCombo.addItem(formatDrumMidiLabel(n), n + 1);
+    noteCombo.setWantsKeyboardFocus(false);
+    noteCombo.onChange = [this]() {
+        int outN = std::clamp(noteCombo.getSelectedId() - 1, 0, 127);
+        int eff = std::clamp(outN + currentOctaveOffset * 12, 0, 127);
+        effectiveLbl.setText(currentOctaveOffset == 0 ? "" : ("-> " + juce::String(eff) + " (" + midiNoteToKontaktName(eff) + ")"),
+                             juce::dontSendNotification);
+        if (onChange) onChange(info.midiNote, outN);
+    };
+
+    minusBtn.setWantsKeyboardFocus(false);
+    minusBtn.onClick = [this]() {
+        int cur = getMappedNote();
+        if (cur > 0) {
+            noteCombo.setSelectedId(cur, juce::sendNotificationSync);
+        }
+    };
+    plusBtn.setWantsKeyboardFocus(false);
+    plusBtn.onClick = [this]() {
+        int cur = getMappedNote();
+        if (cur < 127) {
+            noteCombo.setSelectedId(cur + 2, juce::sendNotificationSync);
+        }
+    };
+
+    testBtn.setButtonText(i18n::tr("Test", "Test"));
+    testBtn.setWantsKeyboardFocus(false);
+    testBtn.setColour(juce::TextButton::buttonColourId, theme::accentBlue.darker(0.35f));
+    testBtn.onClick = [this]() {
+        if (onTest) onTest(info.midiNote);
+    };
+
+    effectiveLbl.setFont(juce::Font(10.5f, juce::Font::bold));
+    effectiveLbl.setColour(juce::Label::textColourId, theme::accentAmber);
+    effectiveLbl.setJustificationType(juce::Justification::centredLeft);
+
+    addAndMakeVisible(minusBtn);
+    addAndMakeVisible(noteCombo);
+    addAndMakeVisible(plusBtn);
+    addAndMakeVisible(effectiveLbl);
+    addAndMakeVisible(testBtn);
+}
+
+void DrumMapDialogComponent::PieceRow::setMappedNote(int outNote, int octaveOffset) {
+    currentOctaveOffset = octaveOffset;
+    int clamped = std::clamp(outNote, 0, 127);
+    noteCombo.setSelectedId(clamped + 1, juce::dontSendNotification);
+    int eff = std::clamp(clamped + octaveOffset * 12, 0, 127);
+    effectiveLbl.setText(octaveOffset == 0 ? "" : ("-> " + juce::String(eff) + " (" + midiNoteToKontaktName(eff) + ")"),
+                         juce::dontSendNotification);
+    repaint();
+}
+
+int DrumMapDialogComponent::PieceRow::getMappedNote() const {
+    return std::clamp(noteCombo.getSelectedId() - 1, 0, 127);
+}
+
+void DrumMapDialogComponent::PieceRow::paint(juce::Graphics& g) {
+    auto b = getLocalBounds().toFloat();
+    bool remapped = (getMappedNote() != info.midiNote) || (currentOctaveOffset != 0);
+    g.setColour(remapped ? theme::bgElevated.brighter(0.05f) : theme::bgPanel);
+    g.fillRoundedRectangle(b.reduced(0.0f, 1.0f), 4.0f);
+
+    // Category color strip
+    auto catCol = getDrumCategoryColour(info.category);
+    g.setColour(catCol);
+    g.fillRoundedRectangle(2.0f, 4.0f, 4.0f, b.getHeight() - 8.0f, 2.0f);
+
+    // GM TAB number badge
+    auto gmRect = juce::Rectangle<float>(12.0f, 4.0f, 42.0f, b.getHeight() - 8.0f);
+    g.setColour(theme::bgDarkest);
+    g.fillRoundedRectangle(gmRect, 3.0f);
+    g.setColour(catCol.brighter(0.2f));
+    g.setFont(juce::Font(12.0f, juce::Font::bold));
+    g.drawText(juce::String(info.midiNote), gmRect.toNearestInt(), juce::Justification::centred);
+
+    // Piece name
+    g.setColour(theme::textPrimary);
+    g.setFont(juce::Font(12.2f, juce::Font::bold));
+    juce::String pieceName = i18n::isTurkish() ? juce::String::fromUTF8(info.nameTr) : juce::String(info.nameEn);
+    g.drawText(pieceName, 62, 0, 198, getHeight(), juce::Justification::centredLeft, true);
+
+    // Arrow
+    g.setColour(remapped ? theme::accentAmber : theme::textSecondary);
+    g.setFont(juce::Font(12.0f, juce::Font::bold));
+    g.drawText("->", 260, 0, 22, getHeight(), juce::Justification::centred);
+}
+
+void DrumMapDialogComponent::PieceRow::resized() {
+    auto r = getLocalBounds().reduced(6, 3);
+    r.removeFromLeft(280);
+    testBtn.setBounds(r.removeFromRight(54));
+    r.removeFromRight(6);
+    if (currentOctaveOffset != 0) {
+        effectiveLbl.setVisible(true);
+        effectiveLbl.setBounds(r.removeFromRight(84));
+        r.removeFromRight(4);
+    } else {
+        effectiveLbl.setVisible(false);
+    }
+    minusBtn.setBounds(r.removeFromLeft(24));
+    r.removeFromLeft(3);
+    plusBtn.setBounds(r.removeFromRight(24));
+    r.removeFromRight(3);
+    noteCombo.setBounds(r);
+}
+
+DrumMapDialogComponent::DrumMapDialogComponent(ArticulationMap currentMap,
+                                               std::function<void(const ArticulationMap&)> onApplyCallback,
+                                               std::function<void(int)> onTestMidiNoteCallback)
+    : map(std::move(currentMap)),
+      workingMap(map.drumNoteMap),
+      workingOctaveOffset(map.drumMidiOctaveOffset),
+      workingPresetName(map.drumMapPresetName),
+      onApply(std::move(onApplyCallback)),
+      onTestMidiNote(std::move(onTestMidiNoteCallback)) {
+
+    presetLbl.setText(i18n::tr("Drum MIDI Preset:", "Davul MIDI Ön Ayarı:"), juce::dontSendNotification);
+    presetLbl.setFont(juce::Font(12.5f, juce::Font::bold));
+    addAndMakeVisible(presetLbl);
+
+    const auto& presets = getDrumMidiPresets();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+        presetCombo.addItem(i18n::isTurkish() ? presets[static_cast<size_t>(i)].nameTr
+                                              : presets[static_cast<size_t>(i)].nameEn,
+                            i + 1);
+    }
+    const int customId = static_cast<int>(presets.size()) + 1;
+    presetCombo.addItem(i18n::tr("Custom (User Edited)", "Özel (Kullanıcı Düzenlemesi)"), customId);
+    presetCombo.onChange = [this, customId]() {
+        int sel = presetCombo.getSelectedId();
+        if (sel >= 1 && sel < customId) {
+            applyPresetByIndex(sel - 1);
+        } else {
+            workingPresetName = "Custom";
+            updatePresetHint();
+        }
+    };
+    addAndMakeVisible(presetCombo);
+
+    resetGmBtn.setButtonText(i18n::tr("Reset to GM", "GM'ye Sıfırla"));
+    resetGmBtn.setWantsKeyboardFocus(false);
+    resetGmBtn.onClick = [this]() {
+        presetCombo.setSelectedId(1, juce::sendNotificationSync);
+    };
+    addAndMakeVisible(resetGmBtn);
+
+    octaveLbl.setText(i18n::tr("Global Octave Shift:", "Genel Oktav Kaydırma:"), juce::dontSendNotification);
+    octaveLbl.setFont(juce::Font(12.0f));
+    addAndMakeVisible(octaveLbl);
+
+    octaveCombo.addItem(i18n::tr("-1 Octave (-12 semitones)", "-1 Oktav (-12 yarım ton)"), 1);
+    octaveCombo.addItem(i18n::tr("0 (Preset Default)", "0 (Ön Ayar Varsayılanı)"), 2);
+    octaveCombo.addItem(i18n::tr("+1 Octave (+12 semitones)", "+1 Oktav (+12 yarım ton)"), 3);
+    octaveCombo.setSelectedId(workingOctaveOffset < 0 ? 1 : (workingOctaveOffset > 0 ? 3 : 2), juce::dontSendNotification);
+    octaveCombo.onChange = [this]() {
+        int id = octaveCombo.getSelectedId();
+        workingOctaveOffset = (id == 1) ? -1 : ((id == 3) ? +1 : 0);
+        refreshRowsFromState();
+    };
+    addAndMakeVisible(octaveCombo);
+
+    presetHintLbl.setFont(juce::Font(11.3f));
+    presetHintLbl.setColour(juce::Label::textColourId, theme::accentCyan.brighter(0.15f));
+    addAndMakeVisible(presetHintLbl);
+
+    auto styleHdr = [](juce::Label& l, const juce::String& txt) {
+        l.setText(txt, juce::dontSendNotification);
+        l.setFont(juce::Font(11.0f, juce::Font::bold));
+        l.setColour(juce::Label::textColourId, theme::textSecondary);
+    };
+    styleHdr(colGmHdr,    i18n::tr("TAB #", "TAB #"));
+    styleHdr(colPieceHdr, i18n::tr("DRUM PIECE (GM)", "DAVUL PARÇASI (GM)"));
+    styleHdr(colOutHdr,   i18n::tr("OUTPUT VST MIDI NOTE (EDITABLE)", "ÇIKIŞ VST MIDI NOTASI (DÜZENLENEBİLİR)"));
+    styleHdr(colTestHdr,  i18n::tr("AUDITION", "DİNLE"));
+    addAndMakeVisible(colGmHdr);
+    addAndMakeVisible(colPieceHdr);
+    addAndMakeVisible(colOutHdr);
+    addAndMakeVisible(colTestHdr);
+
+    const auto& kit = getGmDrumKitTable();
+    for (const auto& piece : kit) {
+        auto row = std::make_unique<PieceRow>(
+            piece,
+            [this, customId](int gmNote, int newOutNote) {
+                if (newOutNote == gmNote)
+                    workingMap.erase(gmNote);
+                else
+                    workingMap[gmNote] = newOutNote;
+
+                int matched = detectMatchingPresetIndex();
+                if (matched >= 0) {
+                    presetCombo.setSelectedId(matched + 1, juce::dontSendNotification);
+                    workingPresetName = getDrumMidiPresets()[static_cast<size_t>(matched)].nameEn;
+                } else {
+                    presetCombo.setSelectedId(customId, juce::dontSendNotification);
+                    workingPresetName = "Custom";
+                }
+                updatePresetHint();
+            },
+            [this](int gmNote) {
+                if (!onTestMidiNote) return;
+                int outN = gmNote;
+                auto it = workingMap.find(gmNote);
+                if (it != workingMap.end()) outN = it->second;
+                int eff = std::clamp(outN + workingOctaveOffset * 12, 0, 127);
+                onTestMidiNote(eff);
+            });
+        rowsContainer.addAndMakeVisible(*row);
+        pieceRows.push_back(std::move(row));
+    }
+
+    rowsViewport.setViewedComponent(&rowsContainer, false);
+    rowsViewport.setScrollBarsShown(true, false);
+    addAndMakeVisible(rowsViewport);
+
+    footerHintLbl.setFont(juce::Font(11.0f));
+    footerHintLbl.setColour(juce::Label::textColourId, theme::textSecondary);
+    footerHintLbl.setText(i18n::tr(
+        "TAB notation stays standard GM (36 Kick, 38 Snare, 42 HH). Outgoing playback, pad clicks & MIDI export use the mapped register above.",
+        "TAB numaraları standart GM kalır (36 Kick, 38 Trampet, 42 HH). Çalma, pad önizleme ve MIDI dışa aktarım yukarıdaki register'ı kullanır."),
+        juce::dontSendNotification);
+    addAndMakeVisible(footerHintLbl);
+
+    applyBtn.setButtonText(i18n::tr("Apply & Close", "Uygula ve Kapat"));
+    applyBtn.setColour(juce::TextButton::buttonColourId, theme::accentGreen.darker(0.3f));
+    applyBtn.onClick = [this]() {
+        if (onApply) onApply(buildResultMap());
+        if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+            dw->exitModalState(1);
+    };
+    addAndMakeVisible(applyBtn);
+
+    int initialMatch = detectMatchingPresetIndex();
+    if (initialMatch >= 0)
+        presetCombo.setSelectedId(initialMatch + 1, juce::dontSendNotification);
+    else
+        presetCombo.setSelectedId(customId, juce::dontSendNotification);
+
+    refreshRowsFromState();
+    updatePresetHint();
+    setSize(730, 620);
+}
+
+int DrumMapDialogComponent::detectMatchingPresetIndex() const {
+    const auto& presets = getDrumMidiPresets();
+    const auto& kit = getGmDrumKitTable();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+        const auto& p = presets[static_cast<size_t>(i)];
+        bool allMatch = true;
+        for (const auto& piece : kit) {
+            int gm = piece.midiNote;
+            int expected = gm;
+            auto pit = p.gmToOutNote.find(gm);
+            if (pit != p.gmToOutNote.end()) expected = pit->second;
+
+            int actual = gm;
+            auto wit = workingMap.find(gm);
+            if (wit != workingMap.end()) actual = wit->second;
+
+            if (actual != expected) {
+                allMatch = false;
+                break;
+            }
+        }
+        if (allMatch) return i;
+    }
+    return -1;
+}
+
+void DrumMapDialogComponent::applyPresetByIndex(int presetIdx) {
+    const auto& presets = getDrumMidiPresets();
+    if (presetIdx < 0 || presetIdx >= static_cast<int>(presets.size())) return;
+    const auto& p = presets[static_cast<size_t>(presetIdx)];
+    workingMap = p.gmToOutNote;
+    workingPresetName = p.nameEn;
+    workingOctaveOffset = 0;
+    octaveCombo.setSelectedId(2, juce::dontSendNotification);
+    refreshRowsFromState();
+    updatePresetHint();
+}
+
+void DrumMapDialogComponent::refreshRowsFromState() {
+    for (auto& row : pieceRows) {
+        int gm = row->info.midiNote;
+        int outN = gm;
+        auto it = workingMap.find(gm);
+        if (it != workingMap.end()) outN = it->second;
+        row->setMappedNote(outN, workingOctaveOffset);
+        row->resized();
+    }
+}
+
+void DrumMapDialogComponent::updatePresetHint() {
+    const auto& presets = getDrumMidiPresets();
+    int sel = presetCombo.getSelectedId();
+    if (sel >= 1 && sel <= static_cast<int>(presets.size())) {
+        const auto& p = presets[static_cast<size_t>(sel - 1)];
+        presetHintLbl.setText(i18n::isTurkish() ? p.hintTr : p.hintEn, juce::dontSendNotification);
+    } else {
+        presetHintLbl.setText(i18n::tr(
+            "Custom Drum MIDI Register: edit any piece below and click 'Test' to hear your loaded drum VST live.",
+            "Özel Davul MIDI Register'ı: aşağıdaki herhangi bir parçayı düzenleyip 'Test' ile yüklü davul VST'nizde anında dinleyin."),
+            juce::dontSendNotification);
+    }
+}
+
+ArticulationMap DrumMapDialogComponent::buildResultMap() const {
+    ArticulationMap out = map;
+    out.drumNoteMap = workingMap;
+    out.drumMidiOctaveOffset = workingOctaveOffset;
+    out.drumMapPresetName = workingPresetName.isNotEmpty() ? workingPresetName : juce::String("General MIDI (Standard - Default)");
+    return out;
+}
+
+void DrumMapDialogComponent::paint(juce::Graphics& g) {
+    g.fillAll(theme::bgDarkest);
+    auto b = getLocalBounds().reduced(12);
+    g.setColour(theme::borderSubtle);
+    g.drawLine(static_cast<float>(b.getX()), 108.0f, static_cast<float>(b.getRight()), 108.0f, 1.0f);
+    g.drawLine(static_cast<float>(b.getX()), static_cast<float>(getHeight() - 56),
+               static_cast<float>(b.getRight()), static_cast<float>(getHeight() - 56), 1.0f);
+}
+
+void DrumMapDialogComponent::resized() {
+    auto r = getLocalBounds().reduced(14);
+
+    auto topRow = r.removeFromTop(28);
+    presetLbl.setBounds(topRow.removeFromLeft(138));
+    resetGmBtn.setBounds(topRow.removeFromRight(106));
+    topRow.removeFromRight(8);
+    presetCombo.setBounds(topRow);
+    r.removeFromTop(6);
+
+    auto octRow = r.removeFromTop(24);
+    octaveLbl.setBounds(octRow.removeFromLeft(138));
+    octaveCombo.setBounds(octRow.removeFromLeft(225));
+    r.removeFromTop(4);
+
+    presetHintLbl.setBounds(r.removeFromTop(30));
+    r.removeFromTop(8);
+
+    // Footer
+    auto footer = r.removeFromBottom(38);
+    applyBtn.setBounds(footer.removeFromRight(138).reduced(0, 3));
+    footer.removeFromRight(10);
+    footerHintLbl.setBounds(footer);
+    r.removeFromBottom(8);
+
+    // Column headers
+    auto hdr = r.removeFromTop(20);
+    colGmHdr.setBounds(hdr.removeFromLeft(62));
+    colPieceHdr.setBounds(hdr.removeFromLeft(222));
+    colTestHdr.setBounds(hdr.removeFromRight(76));
+    colOutHdr.setBounds(hdr);
+    r.removeFromTop(4);
+
+    rowsViewport.setBounds(r);
+    const int rowH = 30;
+    const int contentW = std::max(560, rowsViewport.getWidth() - 16);
+    rowsContainer.setSize(contentW, std::max(100, static_cast<int>(pieceRows.size()) * rowH + 6));
+    for (size_t i = 0; i < pieceRows.size(); ++i)
+        pieceRows[i]->setBounds(0, static_cast<int>(i) * rowH, contentW, rowH);
 }
 
 } // namespace notate

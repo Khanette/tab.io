@@ -96,11 +96,20 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
             case 4: tr.stringTuning = { 62, 57, 53, 48, 43, 38 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
             case 5: tr.stringTuning = { 62, 57, 53, 48, 43, 36 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = false; break;
             case 6: tr.stringTuning = { 43, 38, 33, 28 };         tr.clef = ClefType::Bass;         tr.isOud = false; break;
-            case 7: tr.stringTuning = { 62, 57, 52, 47, 42, 37 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = true; tr.fretCount = 15; break;
-            case 8: tr.stringTuning = { 62, 57, 52, 47, 45, 40 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = true; tr.fretCount = 15; break;
-            case 9: tr.stringTuning = { 60, 55, 50, 45, 41, 36 }; tr.clef = ClefType::TrebleGuitar; tr.isOud = true; tr.fretCount = 15; break;
+            case 7: tr.stringTuning = { 62, 57, 52, 47, 42, 37 }; tr.clef = ClefType::TrebleGuitar; if (!tr.isOud) tr.articulation = ArticulationMap::createOud(); tr.isOud = true; tr.fretCount = 15; break;
+            case 8: tr.stringTuning = { 62, 57, 52, 47, 45, 40 }; tr.clef = ClefType::TrebleGuitar; if (!tr.isOud) tr.articulation = ArticulationMap::createOud(); tr.isOud = true; tr.fretCount = 15; break;
+            case 9: tr.stringTuning = { 60, 55, 50, 45, 41, 36 }; tr.clef = ClefType::TrebleGuitar; if (!tr.isOud) tr.articulation = ArticulationMap::createOud(); tr.isOud = true; tr.fretCount = 15; break;
             default: break;
         }
+        int maxStr = std::max(1, tr.getStringCount());
+        for (auto& meas : tr.measures) {
+            for (auto& beat : meas.beats) {
+                beat.notes.erase(std::remove_if(beat.notes.begin(), beat.notes.end(),
+                    [maxStr](const Note& n) { return n.stringIndex >= maxStr; }), beat.notes.end());
+                if (beat.notes.empty()) beat.isRest = true;
+            }
+        }
+        refreshDisplay();
         if (onTrackSettingsChanged) onTrackSettingsChanged();
     };
     addAndMakeVisible(tuningCombo);
@@ -520,6 +529,7 @@ void TrackInspectorPanel::refreshDisplay() {
         hasInst ? theme::accentGreen.darker(0.55f) : theme::bgElevated);
     vstiGuiBtn.setEnabled(hasInst);
     vstiBypassBtn.setEnabled(hasInst);
+    vstiBypassBtn.setToggleState(hasInst && engine.isTrackInstrumentBypassed(activeTrackIndex), juce::dontSendNotification);
     vstiRemoveBtn.setEnabled(hasInst);
 
     // FX Slots
@@ -532,10 +542,17 @@ void TrackInspectorPanel::refreshDisplay() {
             hasFx ? theme::accentBlue.darker(0.55f) : theme::bgElevated);
         row.guiBtn.setEnabled(hasFx);
         row.bypassBtn.setEnabled(hasFx);
+        row.bypassBtn.setToggleState(hasFx && engine.isTrackFxBypassed(activeTrackIndex, i), juce::dontSendNotification);
         row.removeBtn.setEnabled(hasFx);
     }
 
-    articulationBtn.setButtonText(i18n::tr("Articulation: ", "Artikülasyon: ") + tr.articulation.presetName.upToFirstOccurrenceOf("(", false, false).trim());
+    if (tr.isPercussion) {
+        juce::String dmName = tr.articulation.drumMapPresetName.upToFirstOccurrenceOf("(", false, false).trim();
+        if (dmName.isEmpty()) dmName = "General MIDI";
+        articulationBtn.setButtonText(i18n::tr("Drum MIDI: ", "Davul MIDI: ") + dmName);
+    } else {
+        articulationBtn.setButtonText(i18n::tr("Articulation: ", "Artikülasyon: ") + tr.articulation.presetName.upToFirstOccurrenceOf("(", false, false).trim());
+    }
     repaint();
 }
 
@@ -763,10 +780,11 @@ void TrackInspectorPanel::paint(juce::Graphics& g) {
 }
 
 void TrackInspectorPanel::resized() {
-    auto r = getLocalBounds().reduced(10, 8);
+    auto r = getLocalBounds().reduced(10, 6);
+    const bool compact = r.getHeight() < 515;
 
     // Top row: header + Add / Settings / Del buttons
-    auto topRow = r.removeFromTop(24);
+    auto topRow = r.removeFromTop(22);
     delTrackBtn.setBounds(topRow.removeFromRight(36));
     topRow.removeFromRight(4);
     trackSettingsBtn.setBounds(topRow.removeFromRight(58));
@@ -774,60 +792,69 @@ void TrackInspectorPanel::resized() {
     addTrackBtn.setBounds(topRow.removeFromRight(62));
     topRow.removeFromRight(4);
     tracksHeader.setBounds(topRow);
-    r.removeFromTop(6);
+    r.removeFromTop(4);
 
-    // Track list
-    int listH = std::clamp(r.getHeight() / 4, 96, 175);
+    // Compute remaining fixed controls height so Articulation button & all 4 FX slots NEVER clip to 0px
+    const int fxRowH = compact ? 22 : 25;
+    const int fxGap = compact ? 3 : 4;
+    const int vstiRowH = compact ? 24 : 27;
+    const int fixedBelowList =
+        (compact ? 6 : 8) + 22 + 4 + 22 + 5 + 20 + 3 + 20 + (compact ? 18 : 22)
+        + 16 + 3 + vstiRowH + (compact ? 6 : 10)
+        + 16 + 3 + 4 * (fxRowH + fxGap)
+        + (compact ? 4 : 6) + 26;
+
+    int listH = std::clamp(r.getHeight() - fixedBelowList, 68, 170);
     trackListBox.setBounds(r.removeFromTop(listH));
-    r.removeFromTop(10);
+    r.removeFromTop(compact ? 6 : 8);
 
     // Track name & Mute/Solo
-    auto nameRow = r.removeFromTop(24);
+    auto nameRow = r.removeFromTop(22);
     soloBtn.setBounds(nameRow.removeFromRight(42)); nameRow.removeFromRight(4);
     muteBtn.setBounds(nameRow.removeFromRight(44)); nameRow.removeFromRight(6);
     trackNameLabel.setBounds(nameRow);
-    r.removeFromTop(6);
+    r.removeFromTop(4);
 
     // Tuning selector
-    tuningCombo.setBounds(r.removeFromTop(24));
-    r.removeFromTop(8);
+    tuningCombo.setBounds(r.removeFromTop(22));
+    r.removeFromTop(5);
 
     // Volume & Pan sliders
-    auto volRow = r.removeFromTop(22);
+    auto volRow = r.removeFromTop(20);
     volCaption.setBounds(volRow.removeFromLeft(28));
     volumeSlider.setBounds(volRow);
-    r.removeFromTop(4);
+    r.removeFromTop(3);
 
-    auto panRow = r.removeFromTop(22);
+    auto panRow = r.removeFromTop(20);
     panCaption.setBounds(panRow.removeFromLeft(28));
     panSlider.setBounds(panRow);
-    r.removeFromTop(24); // Space for track stereo meter
+    r.removeFromTop(compact ? 18 : 22); // Space for track stereo meter
 
     // VST3 Instrument slot
-    vstiHeader.setBounds(r.removeFromTop(18));
-    r.removeFromTop(4);
-    auto vstiRow = r.removeFromTop(28);
+    vstiHeader.setBounds(r.removeFromTop(16));
+    r.removeFromTop(3);
+    auto vstiRow = r.removeFromTop(vstiRowH);
     vstiRemoveBtn.setBounds(vstiRow.removeFromRight(24)); vstiRow.removeFromRight(3);
     vstiBypassBtn.setBounds(vstiRow.removeFromRight(24)); vstiRow.removeFromRight(3);
     vstiGuiBtn.setBounds(vstiRow.removeFromRight(36));    vstiRow.removeFromRight(4);
     vstiLoadBtn.setBounds(vstiRow);
-    r.removeFromTop(12);
+    r.removeFromTop(compact ? 6 : 10);
 
     // FX Chain (4 slots)
-    fxHeader.setBounds(r.removeFromTop(18));
-    r.removeFromTop(4);
+    fxHeader.setBounds(r.removeFromTop(16));
+    r.removeFromTop(3);
     for (int i = 0; i < 4; ++i) {
-        auto fxRow = r.removeFromTop(26);
+        auto fxRow = r.removeFromTop(fxRowH);
         auto& slot = fxRows[static_cast<size_t>(i)];
         slot.removeBtn.setBounds(fxRow.removeFromRight(24)); fxRow.removeFromRight(3);
         slot.bypassBtn.setBounds(fxRow.removeFromRight(24)); fxRow.removeFromRight(3);
         slot.guiBtn.setBounds(fxRow.removeFromRight(36));    fxRow.removeFromRight(4);
         slot.loadBtn.setBounds(fxRow);
-        r.removeFromTop(4);
+        r.removeFromTop(fxGap);
     }
 
-    r.removeFromTop(8);
-    articulationBtn.setBounds(r.removeFromTop(28));
+    r.removeFromTop(compact ? 4 : 6);
+    articulationBtn.setBounds(r.removeFromTop(std::max(24, std::min(28, r.getHeight()))));
 }
 
 } // namespace notate

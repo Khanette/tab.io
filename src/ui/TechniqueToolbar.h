@@ -32,6 +32,8 @@ enum class ToolbarIcon {
     Downstrum,
     Upstrum,
     ChordDiagram,
+    Swing,
+    VelocityLane,
     InsertBeat,
     DeleteBeat,
     AppendBar
@@ -58,7 +60,8 @@ public:
     TechniqueToolbar();
     ~TechniqueToolbar() override = default;
 
-    void syncFromBeat(const Beat* beat, const Note* note);
+    void syncFromBeat(const Beat* beat, const Note* note, bool measureHasSwing = false);
+    void setVelocityLaneVisible(bool visible);
     void applyLanguage();
 
     std::function<void(Duration)> onDurationSelected;
@@ -66,10 +69,13 @@ public:
     std::function<void()> onToggleTriplet;
     std::function<void()> onToggleRest;
     std::function<void(const juce::String&)> onToggleTechnique;
+    std::function<void()> onOpenBendDialog;
     std::function<void()> onToggleDownstrum;
     std::function<void()> onToggleUpstrum;
     std::function<void(int strumDivisor)> onStrumDurationSelected;
     std::function<void()> onOpenChordDialog;
+    std::function<void()> onOpenSwingDialog;
+    std::function<void()> onToggleVelocityLane;
     std::function<void(Dynamic)> onDynamicSelected;
     std::function<void()> onInsertBeat;
     std::function<void()> onDeleteBeat;
@@ -104,8 +110,10 @@ private:
     ScoreIconButton upstrumBtn   { "Upstrum",   ToolbarIcon::Upstrum,   theme::accentAmber };
     juce::ComboBox strumSpeedCombo;
     ScoreIconButton chordBtn     { "Chord",     ToolbarIcon::ChordDiagram, theme::accentBlue };
+    ScoreIconButton swingBtn     { "Swing",     ToolbarIcon::Swing,        theme::accentAmber };
 
     juce::ComboBox dynamicCombo;
+    ScoreIconButton velLaneBtn { "VelLane", ToolbarIcon::VelocityLane, theme::accentCyan };
     ScoreIconButton insBeatBtn { "+Beat", ToolbarIcon::InsertBeat, theme::accentGreen };
     ScoreIconButton delBeatBtn { "-Beat", ToolbarIcon::DeleteBeat, theme::accentRed };
     ScoreIconButton addBarBtn  { "+Bar",  ToolbarIcon::AppendBar,  theme::accentGreen };

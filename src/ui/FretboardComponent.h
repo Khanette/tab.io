@@ -16,7 +16,7 @@ public:
     FretboardComponent();
     ~FretboardComponent() override = default;
 
-    void setTrackAndBeat(const Track* trackPtr, const Beat* activeBeatPtr, int selectedString);
+    void setTrackAndBeat(const Track* trackPtr, const Beat* activeBeatPtr, int selectedString, bool forceRepaint = true);
     void setScaleSelection(int rootPc, int scaleIndex, bool enableOverlay, const juce::String& detectionNote = {});
     void applyLanguage();
 

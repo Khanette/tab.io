@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../model/TabModel.h"
+#include "../model/DrumMap.h"
 #include "Theme.h"
 #include "Localization.h"
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -106,6 +107,71 @@ private:
     // Footer
     juce::Label hintLabel;
     juce::TextButton applyBtn { "Apply & Close" };
+};
+
+//==============================================================================
+// Drum MIDI Register Mapper Dialog (GM Standard, GetGood Drums, SD3, AD2, Custom)
+//==============================================================================
+class DrumMapDialogComponent : public juce::Component {
+public:
+    DrumMapDialogComponent(ArticulationMap currentMap,
+                           std::function<void(const ArticulationMap&)> onApplyCallback,
+                           std::function<void(int midiNote)> onTestMidiNoteCallback);
+    ~DrumMapDialogComponent() override = default;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    struct PieceRow : public juce::Component {
+        PieceRow(const DrumPieceInfo& infoIn,
+                 std::function<void(int gmNote, int newOutNote)> onChangeCb,
+                 std::function<void(int gmNote)> onTestCb);
+
+        void setMappedNote(int outNote, int octaveOffset);
+        int getMappedNote() const;
+        void paint(juce::Graphics& g) override;
+        void resized() override;
+
+        DrumPieceInfo info;
+        juce::ComboBox noteCombo;
+        juce::TextButton minusBtn { "-" };
+        juce::TextButton plusBtn  { "+" };
+        juce::TextButton testBtn  { "Test" };
+        juce::Label effectiveLbl;
+        int currentOctaveOffset = 0;
+        std::function<void(int, int)> onChange;
+        std::function<void(int)> onTest;
+    };
+
+    void applyPresetByIndex(int presetIdx);
+    void refreshRowsFromState();
+    void updatePresetHint();
+    int detectMatchingPresetIndex() const;
+    ArticulationMap buildResultMap() const;
+
+    ArticulationMap map;
+    std::map<int, int> workingMap;
+    int workingOctaveOffset = 0;
+    juce::String workingPresetName;
+    std::function<void(const ArticulationMap&)> onApply;
+    std::function<void(int)> onTestMidiNote;
+
+    juce::Label presetLbl;
+    juce::ComboBox presetCombo;
+    juce::TextButton resetGmBtn;
+
+    juce::Label octaveLbl;
+    juce::ComboBox octaveCombo;
+    juce::Label presetHintLbl;
+
+    juce::Label colGmHdr, colPieceHdr, colOutHdr, colTestHdr;
+    juce::Viewport rowsViewport;
+    juce::Component rowsContainer;
+    std::vector<std::unique_ptr<PieceRow>> pieceRows;
+
+    juce::Label footerHintLbl;
+    juce::TextButton applyBtn;
 };
 
 } // namespace notate

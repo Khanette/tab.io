@@ -81,6 +81,8 @@ private:
     DiscordActivitySnapshot latestSnapshot;
     bool configDirty = true;
     bool activityDirty = true;
+    bool immediateActivityRequested = false;
+    uint64_t activityGeneration = 1;
     bool reconnectRequested = false;
 
     juce::String connectedUsername;

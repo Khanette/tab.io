@@ -114,6 +114,7 @@ private:
     juce::FileSearchPath vst2Paths;
     juce::FileSearchPath customPaths;
     std::map<juce::AudioProcessor*, std::unique_ptr<PluginEditorWindow>> openWindows;
+    std::shared_ptr<bool> aliveToken = std::make_shared<bool>(true);
 };
 
 } // namespace notate

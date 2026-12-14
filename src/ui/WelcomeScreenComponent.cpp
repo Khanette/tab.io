@@ -419,11 +419,14 @@ void WelcomeScreenComponent::loadPreviewForRow(int row) {
         previewHintText = item.title + "\n\n"
             + i18n::tr("Double-click or press the button to choose a file.",
                        "Dosya seçmek için çift tıklayın veya butona basın.");
+    } else {
+        previewHintText = i18n::tr("File no longer exists on disk:\n", "Dosya artık diskte bulunamıyor:\n") + item.file.getFileName();
     }
 
     bool hasSong = (previewSong != nullptr && !previewSong->tracks.empty());
-    cornerOpenBtn.setVisible(true);
-    centerPlayBtn.setVisible(true);
+    bool canOpen = (item.templateId > 0 || item.importActionId > 0 || item.file.existsAsFile());
+    cornerOpenBtn.setVisible(canOpen);
+    centerPlayBtn.setVisible(canOpen);
     previewTrackCombo.setVisible(hasSong);
     prevTrackBtn.setVisible(hasSong && previewSong->tracks.size() > 1);
     nextTrackBtn.setVisible(hasSong && previewSong->tracks.size() > 1);
@@ -500,6 +503,11 @@ void WelcomeScreenComponent::listBoxItemClicked(int row, const juce::MouseEvent&
 
 void WelcomeScreenComponent::listBoxItemDoubleClicked(int row, const juce::MouseEvent&) {
     openSelectedRow(row);
+}
+
+void WelcomeScreenComponent::selectedRowsChanged(int lastRowSelected) {
+    if (lastRowSelected >= 0 && lastRowSelected < static_cast<int>(filteredItems.size()))
+        loadPreviewForRow(lastRowSelected);
 }
 
 void WelcomeScreenComponent::returnKeyPressed(int lastRowSelected) {
@@ -654,16 +662,6 @@ void WelcomeScreenComponent::paint(juce::Graphics& g) {
     g.setColour(theme::accentBlue);
     g.drawText(".io", static_cast<int>(startX + wLeft), 18, static_cast<int>(wRight + 6), 46, juce::Justification::centredLeft);
 
-    // Search magnifying glass icon inside searchBox
-    auto sb = searchBox.getBounds().toFloat();
-    if (!sb.isEmpty()) {
-        float sx = sb.getX() + 13.0f;
-        float sy = sb.getCentreY() - 1.0f;
-        g.setColour(theme::textSecondary);
-        g.drawEllipse(sx - 4.5f, sy - 4.5f, 9.0f, 9.0f, 1.4f);
-        g.drawLine(sx + 3.0f, sy + 3.0f, sx + 6.5f, sy + 6.5f, 1.6f);
-    }
-
     // Left dark rounded pane (File list)
     g.setColour(juce::Colour(0xff15171d));
     g.fillRoundedRectangle(leftPaneRect, 5.0f);
@@ -679,6 +677,18 @@ void WelcomeScreenComponent::paint(juce::Graphics& g) {
     // Render live white sheet preview inside right pane
     if (!sheetPreviewRect.isEmpty())
         paintSheetPreview(g, sheetPreviewRect);
+}
+
+void WelcomeScreenComponent::paintOverChildren(juce::Graphics& g) {
+    // Draw magnifying glass ON TOP of opaque searchBox so it is crisp & visible
+    auto sb = searchBox.getBounds().toFloat();
+    if (!sb.isEmpty()) {
+        float sx = sb.getX() + 13.0f;
+        float sy = sb.getCentreY() - 1.0f;
+        g.setColour(theme::textSecondary);
+        g.drawEllipse(sx - 4.5f, sy - 4.5f, 9.0f, 9.0f, 1.4f);
+        g.drawLine(sx + 3.0f, sy + 3.0f, sx + 6.5f, sy + 6.5f, 1.6f);
+    }
 }
 
 void WelcomeScreenComponent::resized() {

@@ -82,8 +82,12 @@ target_sources(tab_io PRIVATE
     src/ui/TrackPropertiesDialog.cpp
     src/ui/ChordDialog.h
     src/ui/ChordDialog.cpp
+    src/ui/BendDialog.h
+    src/ui/BendDialog.cpp
     src/ui/HumanizeDialog.h
     src/ui/HumanizeDialog.cpp
+    src/ui/SwingDialog.h
+    src/ui/SwingDialog.cpp
     src/ui/AudioSettingsDialog.h
     src/ui/AudioSettingsDialog.cpp
     src/ui/PdfImageImportDialog.h
@@ -92,6 +96,8 @@ target_sources(tab_io PRIVATE
     src/ui/WavExportDialog.cpp
     src/ui/AiFillDialog.h
     src/ui/AiFillDialog.cpp
+    src/ui/AiGeneratorDialogs.h
+    src/ui/AiGeneratorDialogs.cpp
     src/ui/FretboardComponent.h
     src/ui/FretboardComponent.cpp
     src/ui/WelcomeScreenComponent.h

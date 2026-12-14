@@ -251,8 +251,10 @@ inline std::vector<ScaleMatch> findScalesInTrack(const Track& track,
     }
 
     std::sort(results.begin(), results.end(), [](const ScaleMatch& a, const ScaleMatch& b) {
-        if (std::abs(a.score - b.score) > 1e-5)
-            return a.score > b.score;
+        const int64_t ka = std::llround(a.score * 1e5);
+        const int64_t kb = std::llround(b.score * 1e5);
+        if (ka != kb)
+            return ka > kb;
         return a.matchPercent > b.matchPercent;
     });
 

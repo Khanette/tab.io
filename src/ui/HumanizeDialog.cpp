@@ -35,7 +35,7 @@ HumanizeDialogComponent::HumanizeDialogComponent(Song& songRef,
       selEndM(std::max(selStartMeasure, selEndMeasure)),
       hasInitialSelection(hasSelection),
       onApplied(std::move(onAppliedCallback)) {
-    setSize(520, 488);
+    setSize(540, 524);
 
     titleLabel.setText(i18n::tr("Humanize Performance", "İnsanlaştır (Humanize)"), juce::dontSendNotification);
     titleLabel.setFont(juce::Font(17.5f, juce::Font::bold));
@@ -310,13 +310,27 @@ int HumanizeDialogComponent::applyHumanizeToSong(Song& song,
                     // Shared beat-level micro-timing keeps chords coherent while feeling human
                     float beatTimingMs = cfg.pocketBiasMs + bellRand(rng) * cfg.timingJitterMs;
 
-                    // Metrical groove position inside measure
-                    double beatFrac = beatPosQ - std::floor(beatPosQ);
+                    // Metrical groove position inside measure (supports both simple x/4 and compound 6/8, 9/8, 12/8 meters)
+                    const bool isCompound8 = (meas.timeSigDenominator == 8 && meas.timeSigNumerator >= 6 && (meas.timeSigNumerator % 3) == 0);
                     bool isDownbeat = (beatPosQ < 0.05);
-                    bool isOnQuarter = (beatFrac < 0.06 || beatFrac > 0.94);
-                    int quarterIdx = static_cast<int>(std::round(beatPosQ));
-                    bool isMidStrong = isOnQuarter && (quarterIdx == 2 && meas.timeSigNumerator >= 4);
-                    bool isBackbeat = isOnQuarter && (quarterIdx == 1 || quarterIdx == 3);
+                    bool isOnQuarter = false;
+                    bool isMidStrong = false;
+                    bool isBackbeat = false;
+                    if (isCompound8) {
+                        double dottedPos = beatPosQ / 1.5;
+                        double dFrac = dottedPos - std::floor(dottedPos);
+                        bool isOnDottedBeat = (dFrac < 0.06 || dFrac > 0.94);
+                        int dottedIdx = static_cast<int>(std::round(dottedPos));
+                        isOnQuarter = isOnDottedBeat;
+                        isMidStrong = isOnDottedBeat && (dottedIdx == 2 && meas.timeSigNumerator >= 12);
+                        isBackbeat  = isOnDottedBeat && (dottedIdx == 1 || dottedIdx == 3);
+                    } else {
+                        double beatFrac = beatPosQ - std::floor(beatPosQ);
+                        isOnQuarter = (beatFrac < 0.06 || beatFrac > 0.94);
+                        int quarterIdx = static_cast<int>(std::round(beatPosQ));
+                        isMidStrong = isOnQuarter && (quarterIdx == 2 && meas.getCapacityInQuarters() >= 3.9);
+                        isBackbeat  = isOnQuarter && (quarterIdx == 1 || quarterIdx == 3);
+                    }
 
                     const float grooveScale = cfg.grooveAccentPct * 0.01f;
 
@@ -452,7 +466,7 @@ void HumanizeDialogComponent::paint(juce::Graphics& g) {
 
     // Subtle divider below header
     g.setColour(theme::borderSubtle.withAlpha(0.65f));
-    g.drawLine(card.getX() + 14.0f, 76.0f, card.getRight() - 14.0f, 76.0f, 1.0f);
+    g.drawLine(card.getX() + 14.0f, 84.0f, card.getRight() - 14.0f, 84.0f, 1.0f);
 
     // Summary badge background strip
     auto sb = summaryBadge.getBounds().toFloat().expanded(6.0f, 2.0f);
@@ -466,7 +480,7 @@ void HumanizeDialogComponent::resized() {
     auto r = getLocalBounds().reduced(26, 22);
 
     titleLabel.setBounds(r.removeFromTop(24));
-    subtitleLabel.setBounds(r.removeFromTop(26));
+    subtitleLabel.setBounds(r.removeFromTop(34));
     r.removeFromTop(14);
 
     auto placeRow = [&](juce::Label& lbl, juce::Component& ctrl, int h = 26) {

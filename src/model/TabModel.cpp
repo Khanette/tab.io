@@ -2,6 +2,186 @@
 
 namespace notate {
 
+std::vector<BendPoint> Note::makeDefaultBendCurve(BendType type, float peakSemitones) {
+    float peak = std::clamp(peakSemitones, 0.25f, 6.0f);
+    switch (type) {
+        case BendType::Bend:
+            // Clean pick transient (0..0.08), realistic finger push (0.08..0.46), steady sustain at peak (0.46..1.0)
+            return {
+                { 0.00f, 0.0f, false },
+                { 0.08f, 0.0f, false },
+                { 0.46f, peak, false },
+                { 1.00f, peak, false }
+            };
+        case BendType::BendRelease:
+            return {
+                { 0.00f, 0.0f, false },
+                { 0.07f, 0.0f, false },
+                { 0.38f, peak, false },
+                { 0.56f, peak, false },
+                { 0.88f, 0.0f, false },
+                { 1.00f, 0.0f, false }
+            };
+        case BendType::BendReleaseBend:
+            return {
+                { 0.00f, 0.0f, false },
+                { 0.05f, 0.0f, false },
+                { 0.28f, peak, false },
+                { 0.55f, 0.0f, false },
+                { 0.80f, peak, false },
+                { 1.00f, peak, false }
+            };
+        case BendType::PreBend:
+        case BendType::Hold:
+            return {
+                { 0.00f, peak, false },
+                { 1.00f, peak, false }
+            };
+        case BendType::PreBendRelease:
+            return {
+                { 0.00f, peak, false },
+                { 0.22f, peak, false },
+                { 0.82f, 0.0f, false },
+                { 1.00f, 0.0f, false }
+            };
+        case BendType::None:
+        default:
+            return {};
+    }
+}
+
+std::vector<BendPoint> Note::getEffectiveBendPoints() const {
+    if (bendType == BendType::None)
+        return {};
+    std::vector<BendPoint> pts = bendPoints;
+    if (pts.size() < 2)
+        pts = makeDefaultBendCurve(bendType, bendSemitones > 0.05f ? bendSemitones : 2.0f);
+
+    for (auto& p : pts) {
+        p.position = std::clamp(p.position, 0.0f, 1.0f);
+        p.semitones = std::clamp(p.semitones, 0.0f, 6.0f);
+    }
+    std::sort(pts.begin(), pts.end(), [](const BendPoint& a, const BendPoint& b) {
+        return a.position < b.position;
+    });
+    if (pts.front().position > 0.001f)
+        pts.insert(pts.begin(), { 0.0f, pts.front().semitones, false });
+    if (pts.back().position < 0.999f)
+        pts.push_back({ 1.0f, pts.back().semitones, pts.back().vibrato });
+    return pts;
+}
+
+float Note::computePeakBendSemitones() const {
+    if (bendType == BendType::None) return 0.0f;
+    auto pts = getEffectiveBendPoints();
+    float peak = 0.0f;
+    for (const auto& p : pts)
+        peak = std::max(peak, p.semitones);
+    return peak > 0.05f ? peak : bendSemitones;
+}
+
+BendType Note::inferBendTypeFromPoints(const std::vector<BendPoint>& pts) {
+    if (pts.size() < 2)
+        return BendType::None;
+    float peak = 0.0f;
+    for (const auto& p : pts)
+        peak = std::max(peak, p.semitones);
+    if (peak < 0.05f)
+        return BendType::None;
+
+    float startV = pts.front().semitones;
+    float endV = pts.back().semitones;
+    bool startsHigh = (startV >= peak * 0.45f && startV > 0.15f);
+
+    if (startsHigh) {
+        bool dropsDown = (endV < startV - 0.25f);
+        if (!dropsDown) {
+            for (const auto& p : pts)
+                if (p.semitones < startV - 0.35f) { dropsDown = true; break; }
+        }
+        return dropsDown ? BendType::PreBendRelease : BendType::PreBend;
+    }
+
+    // Count rise/fall peaks for Bend vs BendRelease vs BendReleaseBend
+    int rises = 0;
+    int falls = 0;
+    int dir = 0; // +1 rising, -1 falling
+    for (size_t i = 1; i < pts.size(); ++i) {
+        float dv = pts[i].semitones - pts[i - 1].semitones;
+        if (dv > 0.20f) {
+            if (dir != 1) { ++rises; dir = 1; }
+        } else if (dv < -0.20f) {
+            if (dir != -1) { ++falls; dir = -1; }
+        }
+    }
+    if (rises >= 2 && falls >= 1)
+        return BendType::BendReleaseBend;
+    if (falls >= 1 && endV < peak - 0.25f)
+        return BendType::BendRelease;
+    return BendType::Bend;
+}
+
+float Note::evaluateBendSemitonesAt(float normPos, double elapsedSec) const {
+    auto pts = getEffectiveBendPoints();
+    if (pts.empty()) return 0.0f;
+    float t = std::clamp(normPos, 0.0f, 1.0f);
+    float smooth = std::clamp(bendCurveSmoothness, 0.0f, 1.0f);
+
+    float semi = pts.back().semitones;
+    bool segVibrato = false;
+    float segHoldProgress = 0.0f;
+    float peakSemi = 0.0f;
+    for (const auto& p : pts) peakSemi = std::max(peakSemi, p.semitones);
+
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        const auto& a = pts[i];
+        const auto& b = pts[i + 1];
+        if (t <= b.position || i + 2 == pts.size()) {
+            float span = std::max(0.0001f, b.position - a.position);
+            float u = std::clamp((t - a.position) / span, 0.0f, 1.0f);
+
+            // Smooth S-curve shaping (natural finger push acceleration & settle)
+            // Higher smoothness gives a slightly slower bluesy ramp-in then confident peak settle
+            float shaped = u;
+            if (smooth > 0.001f) {
+                float sCurve = u * u * (3.0f - 2.0f * u);
+                float bluesPush = 0.5f - 0.5f * std::cos(3.14159265f * std::pow(u, 0.85f + 0.35f * smooth));
+                float blended = sCurve * (1.0f - smooth * 0.45f) + bluesPush * (smooth * 0.45f);
+                shaped = u * (1.0f - smooth) + blended * smooth;
+            }
+            semi = a.semitones + (b.semitones - a.semitones) * shaped;
+            segVibrato = a.vibrato || b.vibrato;
+            if (std::abs(b.semitones - a.semitones) < 0.1f && a.semitones >= peakSemi * 0.85f && peakSemi > 0.2f)
+                segHoldProgress = u;
+            break;
+        }
+    }
+
+    // Subtle expressive finger vibrato on sustained bent peak
+    if ((bendVibratoOnPeak || segVibrato) && semi >= peakSemi * 0.85f && peakSemi > 0.2f) {
+        float fadeIn = std::clamp((segHoldProgress > 0.01f ? segHoldProgress : t) * 2.5f, 0.0f, 1.0f);
+        double phase = (elapsedSec > 0.001 ? elapsedSec : static_cast<double>(t) * 1.1) * 5.6 * 6.28318530718;
+        float vibDepth = 0.14f * fadeIn;
+        semi = std::max(0.0f, semi + static_cast<float>(std::sin(phase)) * vibDepth);
+    }
+    return std::clamp(semi, 0.0f, 6.0f);
+}
+
+juce::String Note::formatBendStepsLabel(float semitones) {
+    // Convert semitones to Guitar Pro whole-step fractions (2.0 semitones = "Full", 1.0 = "1/2", 0.5 = "1/4")
+    int qSteps = static_cast<int>(std::round(semitones * 2.0f)); // 1 unit = 0.5 semitones = 1/4 step
+    if (qSteps <= 0) return {};
+    int whole = qSteps / 4;
+    int rem = qSteps % 4;
+    if (whole == 1 && rem == 0) return "Full";
+    juce::String frac;
+    if (rem == 1) frac = juce::String::fromUTF8("\xc2\xbc");      // ¼
+    else if (rem == 2) frac = juce::String::fromUTF8("\xc2\xbd"); // ½
+    else if (rem == 3) frac = juce::String::fromUTF8("\xc2\xbe"); // ¾
+    if (whole == 0) return frac;
+    return juce::String(whole) + frac;
+}
+
 int ArticulationMap::computeMidiVelocity(const Note& note, bool isHopoTarget, bool isPercussion) const {
     int rawVel = note.computeVelocity();
 
@@ -197,9 +377,9 @@ ArticulationMap ArticulationMap::createOdinII() {
 
 ArticulationMap ArticulationMap::createOud() {
     ArticulationMap m = createStandard();
-    m.presetName = "Oud / Ud (Natural Dynamics + Fretless Bend)";
+    m.presetName = "Oud / Ud (Kontakt +1 Oct, Natural Dynamics)";
     m.pitchBendRangeSemitones = 2;
-    m.midiOctaveOffset = 0;
+    m.midiOctaveOffset = 1; // +1 octave (C#3..D5+) to match Kontakt Middle East / Ethno World / Silk Oud key ranges!
     m.useVelocityArticulationRanges = false;
     m.useNativeLegatoHopo = true;
     m.useNativeLegatoSlide = false; // Smooth continuous fretless pitch-bend slide!
@@ -291,16 +471,19 @@ void Measure::normalizeToCapacity() {
         }
     }
 
-    // Fill any remaining gap with clean rests
-    double rem = cap - acc;
-    if (rem >= 0.125 - 1e-4)
-        appendRestsForQuarters(fitted, rem);
-
+    // If empty, fill with beat-unit rests (e.g. 4 Quarter rests in 4/4) rather than a single Whole rest
+    // so the user can immediately enter multiple notes across the bar.
     if (fitted.empty()) {
         Beat r;
         r.duration = denominatorToDuration(timeSigDenominator);
         r.isRest = true;
-        fitted.push_back(r);
+        for (int k = 0; k < std::max(1, timeSigNumerator); ++k)
+            fitted.push_back(r);
+    } else {
+        // Fill any remaining gap with clean rests
+        double rem = cap - acc;
+        if (rem >= 0.125 - 1e-4)
+            appendRestsForQuarters(fitted, rem);
     }
     beats = std::move(fitted);
 }
@@ -404,9 +587,24 @@ Track Track::createDrums(const juce::String& trackName, juce::Colour col) {
 
 void Song::ensureUniformMeasureCount() {
     int maxM = std::max(1, getMeasureCount());
+    // Capture reference time signature per measure index from existing tracks
+    std::vector<std::pair<int, int>> refTimeSigs(static_cast<size_t>(maxM), { 4, 4 });
+    for (int m = 0; m < maxM; ++m) {
+        for (const auto& t : tracks) {
+            if (m < static_cast<int>(t.measures.size())) {
+                refTimeSigs[static_cast<size_t>(m)] = {
+                    std::max(1, t.measures[static_cast<size_t>(m)].timeSigNumerator),
+                    std::max(1, t.measures[static_cast<size_t>(m)].timeSigDenominator)
+                };
+                break;
+            }
+        }
+    }
     for (auto& t : tracks) {
-        while (static_cast<int>(t.measures.size()) < maxM)
-            t.measures.push_back(makeEmptyMeasure());
+        while (static_cast<int>(t.measures.size()) < maxM) {
+            auto ts = refTimeSigs[t.measures.size()];
+            t.measures.push_back(makeEmptyMeasure(ts.first, ts.second));
+        }
         if (t.fxPlugins.size() < 4)
             t.fxPlugins.resize(4);
     }
@@ -491,6 +689,8 @@ static juce::var articulationToJson(const ArticulationMap& a) {
     obj->setProperty("useNativeLegatoHopo", a.useNativeLegatoHopo);
     obj->setProperty("useNativeLegatoSlide", a.useNativeLegatoSlide);
     obj->setProperty("midiGuitarModePerString", a.midiGuitarModePerString);
+    obj->setProperty("mpeMode", a.mpeMode);
+    obj->setProperty("sendPitchBendRangeRpn", a.sendPitchBendRangeRpn);
     obj->setProperty("useSustainPedalForLetRing", a.useSustainPedalForLetRing);
     obj->setProperty("deadNoteVelMin", a.deadNoteVelMin);
     obj->setProperty("deadNoteVelMax", a.deadNoteVelMax);
@@ -517,6 +717,14 @@ static juce::var articulationToJson(const ArticulationMap& a) {
     obj->setProperty("hammerVelocityScale", a.hammerVelocityScale);
     obj->setProperty("vibratoCC", a.vibratoCC);
     obj->setProperty("vibratoDepth", a.vibratoDepth);
+    obj->setProperty("drumMapPresetName", a.drumMapPresetName);
+    obj->setProperty("drumMidiOctaveOffset", a.drumMidiOctaveOffset);
+    if (!a.drumNoteMap.empty()) {
+        auto* dmObj = new juce::DynamicObject();
+        for (const auto& [gm, outN] : a.drumNoteMap)
+            dmObj->setProperty(juce::String(gm), outN);
+        obj->setProperty("drumNoteMap", juce::var(dmObj));
+    }
     return juce::var(obj);
 }
 
@@ -524,13 +732,15 @@ static ArticulationMap articulationFromJson(const juce::var& v) {
     ArticulationMap a;
     if (auto* obj = v.getDynamicObject()) {
         if (obj->hasProperty("presetName")) a.presetName = obj->getProperty("presetName").toString();
-        if (obj->hasProperty("pitchBendRangeSemitones")) a.pitchBendRangeSemitones = static_cast<int>(obj->getProperty("pitchBendRangeSemitones"));
-        if (obj->hasProperty("midiOctaveOffset")) a.midiOctaveOffset = static_cast<int>(obj->getProperty("midiOctaveOffset"));
+        if (obj->hasProperty("pitchBendRangeSemitones")) a.pitchBendRangeSemitones = std::clamp(static_cast<int>(obj->getProperty("pitchBendRangeSemitones")), 1, 48);
+        if (obj->hasProperty("midiOctaveOffset")) a.midiOctaveOffset = std::clamp(static_cast<int>(obj->getProperty("midiOctaveOffset")), -2, 2);
         if (obj->hasProperty("useVelocityArticulationRanges")) a.useVelocityArticulationRanges = static_cast<bool>(obj->getProperty("useVelocityArticulationRanges"));
         if (obj->hasProperty("nonLatchingKeyswitches")) a.nonLatchingKeyswitches = static_cast<bool>(obj->getProperty("nonLatchingKeyswitches"));
         if (obj->hasProperty("useNativeLegatoHopo")) a.useNativeLegatoHopo = static_cast<bool>(obj->getProperty("useNativeLegatoHopo"));
         if (obj->hasProperty("useNativeLegatoSlide")) a.useNativeLegatoSlide = static_cast<bool>(obj->getProperty("useNativeLegatoSlide"));
         if (obj->hasProperty("midiGuitarModePerString")) a.midiGuitarModePerString = static_cast<bool>(obj->getProperty("midiGuitarModePerString"));
+        if (obj->hasProperty("mpeMode")) a.mpeMode = static_cast<bool>(obj->getProperty("mpeMode"));
+        if (obj->hasProperty("sendPitchBendRangeRpn")) a.sendPitchBendRangeRpn = static_cast<bool>(obj->getProperty("sendPitchBendRangeRpn"));
         if (obj->hasProperty("useSustainPedalForLetRing")) a.useSustainPedalForLetRing = static_cast<bool>(obj->getProperty("useSustainPedalForLetRing"));
         if (obj->hasProperty("deadNoteVelMin")) a.deadNoteVelMin = static_cast<int>(obj->getProperty("deadNoteVelMin"));
         if (obj->hasProperty("deadNoteVelMax")) a.deadNoteVelMax = static_cast<int>(obj->getProperty("deadNoteVelMax"));
@@ -555,8 +765,19 @@ static ArticulationMap articulationFromJson(const juce::var& v) {
         if (obj->hasProperty("deadNoteGateFactor")) a.deadNoteGateFactor = static_cast<float>(obj->getProperty("deadNoteGateFactor"));
         if (obj->hasProperty("deadNoteVelocityScale")) a.deadNoteVelocityScale = static_cast<float>(obj->getProperty("deadNoteVelocityScale"));
         if (obj->hasProperty("hammerVelocityScale")) a.hammerVelocityScale = static_cast<float>(obj->getProperty("hammerVelocityScale"));
-        if (obj->hasProperty("vibratoCC")) a.vibratoCC = static_cast<int>(obj->getProperty("vibratoCC"));
-        if (obj->hasProperty("vibratoDepth")) a.vibratoDepth = static_cast<int>(obj->getProperty("vibratoDepth"));
+        if (obj->hasProperty("vibratoCC")) a.vibratoCC = std::clamp(static_cast<int>(obj->getProperty("vibratoCC")), 0, 127);
+        if (obj->hasProperty("vibratoDepth")) a.vibratoDepth = std::clamp(static_cast<int>(obj->getProperty("vibratoDepth")), 0, 127);
+        if (obj->hasProperty("drumMapPresetName")) a.drumMapPresetName = obj->getProperty("drumMapPresetName").toString();
+        if (obj->hasProperty("drumMidiOctaveOffset")) a.drumMidiOctaveOffset = std::clamp(static_cast<int>(obj->getProperty("drumMidiOctaveOffset")), -2, 2);
+        if (auto* dmObj = obj->getProperty("drumNoteMap").getDynamicObject()) {
+            a.drumNoteMap.clear();
+            for (const auto& prop : dmObj->getProperties()) {
+                int gm = prop.name.toString().getIntValue();
+                int outN = std::clamp(static_cast<int>(prop.value), 0, 127);
+                if (gm >= 0 && gm <= 127)
+                    a.drumNoteMap[gm] = outN;
+            }
+        }
     }
     return a;
 }
@@ -612,6 +833,10 @@ juce::var Song::toJson() const {
             mo->setProperty("repeatEnd", m.repeatEnd);
             mo->setProperty("repeatCount", m.repeatCount);
             mo->setProperty("markerText", m.markerText);
+            if (m.swingSubdivision > 0 && m.swingRatioPct > 50.1f) {
+                mo->setProperty("swingSubdivision", m.swingSubdivision);
+                mo->setProperty("swingRatioPct", m.swingRatioPct);
+            }
 
             juce::Array<juce::var> beatsArr;
             for (const auto& b : m.beats) {
@@ -650,6 +875,21 @@ juce::var Song::toJson() const {
                     no->setProperty("staccato", n.isStaccato);
                     no->setProperty("bendType", static_cast<int>(n.bendType));
                     no->setProperty("bendSemitones", n.bendSemitones);
+                    if (!n.bendPoints.empty()) {
+                        juce::Array<juce::var> bpArr;
+                        for (const auto& bp : n.bendPoints) {
+                            auto* bpo = new juce::DynamicObject();
+                            bpo->setProperty("p", bp.position);
+                            bpo->setProperty("s", bp.semitones);
+                            if (bp.vibrato) bpo->setProperty("v", true);
+                            bpArr.add(juce::var(bpo));
+                        }
+                        no->setProperty("bendPoints", bpArr);
+                    }
+                    if (std::abs(n.bendCurveSmoothness - 0.65f) > 0.01f)
+                        no->setProperty("bendCurveSmoothness", n.bendCurveSmoothness);
+                    if (n.bendVibratoOnPeak)
+                        no->setProperty("bendVibratoOnPeak", true);
                     no->setProperty("slideType", static_cast<int>(n.slideType));
                     no->setProperty("harmonicType", static_cast<int>(n.harmonicType));
                     no->setProperty("dynamic", static_cast<int>(n.dynamic));
@@ -658,6 +898,12 @@ juce::var Song::toJson() const {
                         no->setProperty("humanizeTimingMs", n.humanizeTimingMs);
                     if (std::abs(n.humanizeDurationScale - 1.0f) > 0.005f)
                         no->setProperty("humanizeDurationScale", n.humanizeDurationScale);
+                    if (std::abs(n.swingShiftQuarters) > 0.0005f)
+                        no->setProperty("swingShiftQuarters", n.swingShiftQuarters);
+                    if (std::abs(n.swingGateScale - 1.0f) > 0.005f)
+                        no->setProperty("swingGateScale", n.swingGateScale);
+                    if (n.swingVelocityDelta != 0)
+                        no->setProperty("swingVelocityDelta", n.swingVelocityDelta);
                     notesArr.add(juce::var(no));
                 }
                 bo->setProperty("notes", notesArr);
@@ -678,11 +924,30 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
     if (!root)
         return false;
 
+    auto sanitizeDuration = [](int raw) -> Duration {
+        switch (raw) {
+            case 1: return Duration::Whole;
+            case 2: return Duration::Half;
+            case 4: return Duration::Quarter;
+            case 8: return Duration::Eighth;
+            case 16: return Duration::Sixteenth;
+            case 32: return Duration::ThirtySecond;
+            default: return Duration::Quarter;
+        }
+    };
+    auto sanitizeTimeSigDen = [](int raw) -> int {
+        switch (raw) {
+            case 1: case 2: case 4: case 8: case 16: case 32: return raw;
+            default: return 4;
+        }
+    };
+
     Song s;
-    s.title = root->getProperty("title").toString();
-    s.artist = root->getProperty("artist").toString();
-    s.album = root->getProperty("album").toString();
-    s.tempo = std::clamp(static_cast<double>(root->getProperty("tempo")), 20.0, 360.0);
+    if (root->hasProperty("title"))  s.title  = root->getProperty("title").toString();
+    if (root->hasProperty("artist")) s.artist = root->getProperty("artist").toString();
+    if (root->hasProperty("album"))  s.album  = root->getProperty("album").toString();
+    if (root->hasProperty("tempo"))
+        s.tempo = std::clamp(static_cast<double>(root->getProperty("tempo")), 20.0, 360.0);
     if (root->hasProperty("scaleEnabled"))
         s.scaleEnabled = static_cast<bool>(root->getProperty("scaleEnabled"));
     if (root->hasProperty("scaleRootPc"))
@@ -698,29 +963,48 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
             Track t;
             t.id = to->getProperty("id").toString();
             if (t.id.isEmpty()) t.id = juce::Uuid().toString();
-            t.name = to->getProperty("name").toString();
-            t.colour = juce::Colour::fromString(to->getProperty("colour").toString());
-            t.isPercussion = static_cast<bool>(to->getProperty("isPercussion"));
-            if (to->hasProperty("isOud"))
-                t.isOud = static_cast<bool>(to->getProperty("isOud"));
-            t.midiChannel = std::clamp(static_cast<int>(to->getProperty("midiChannel")), 1, 16);
-            t.capo = static_cast<int>(to->getProperty("capo"));
-            t.fretCount = t.isPercussion ? 127 : std::clamp(static_cast<int>(to->getProperty("fretCount")), 12, 30);
-            t.clef = static_cast<ClefType>(static_cast<int>(to->getProperty("clef")));
-            t.volume = static_cast<float>(to->getProperty("volume"));
-            t.pan = static_cast<float>(to->getProperty("pan"));
-            t.muted = static_cast<bool>(to->getProperty("muted"));
-            t.soloed = static_cast<bool>(to->getProperty("soloed"));
+            if (to->hasProperty("name")) t.name = to->getProperty("name").toString();
+            if (to->hasProperty("colour")) {
+                auto colStr = to->getProperty("colour").toString();
+                if (colStr.isNotEmpty()) t.colour = juce::Colour::fromString(colStr);
+            }
+            if (to->hasProperty("isPercussion")) t.isPercussion = static_cast<bool>(to->getProperty("isPercussion"));
+            if (to->hasProperty("isOud")) t.isOud = static_cast<bool>(to->getProperty("isOud"));
+            if (to->hasProperty("midiChannel"))
+                t.midiChannel = std::clamp(static_cast<int>(to->getProperty("midiChannel")), 1, 16);
+            if (to->hasProperty("capo"))
+                t.capo = std::clamp(static_cast<int>(to->getProperty("capo")), 0, 12);
+            if (t.isPercussion) {
+                t.fretCount = 87;
+            } else if (to->hasProperty("fretCount")) {
+                t.fretCount = std::clamp(static_cast<int>(to->getProperty("fretCount")), 12, 30);
+            } else {
+                t.fretCount = t.isOud ? 15 : 24;
+            }
+            if (to->hasProperty("clef")) {
+                int c = static_cast<int>(to->getProperty("clef"));
+                t.clef = (c >= 0 && c <= 2) ? static_cast<ClefType>(c) : ClefType::TrebleGuitar;
+            }
+            if (to->hasProperty("volume")) t.volume = std::clamp(static_cast<float>(to->getProperty("volume")), 0.0f, 2.0f);
+            if (to->hasProperty("pan"))    t.pan    = std::clamp(static_cast<float>(to->getProperty("pan")), -1.0f, 1.0f);
+            if (to->hasProperty("muted"))  t.muted  = static_cast<bool>(to->getProperty("muted"));
+            if (to->hasProperty("soloed")) t.soloed = static_cast<bool>(to->getProperty("soloed"));
 
             t.stringTuning.clear();
             if (auto* tuningArr = to->getProperty("stringTuning").getArray()) {
                 for (const auto& sv : *tuningArr)
-                    t.stringTuning.push_back(static_cast<int>(sv));
+                    t.stringTuning.push_back(std::clamp(static_cast<int>(sv), 0, 127));
             }
             if (t.stringTuning.empty())
                 t.stringTuning = { 64, 59, 55, 50, 45, 40 };
 
             t.articulation = articulationFromJson(to->getProperty("articulation"));
+            // Older .tabio Oud files saved before midiOctaveOffset existed default to +1 octave for Kontakt Oud compatibility
+            if (t.isOud) {
+                auto* artObj = to->getProperty("articulation").getDynamicObject();
+                if (!artObj || !artObj->hasProperty("midiOctaveOffset"))
+                    t.articulation.midiOctaveOffset = 1;
+            }
             t.instrumentPlugin = pluginSlotFromJson(to->getProperty("instrumentPlugin"));
 
             t.fxPlugins.clear();
@@ -731,47 +1015,60 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
             if (t.fxPlugins.size() < 4)
                 t.fxPlugins.resize(4);
 
+            const int numStrings = std::max(1, t.getStringCount());
+            const int maxFret = t.isPercussion ? 127 : t.fretCount;
+
             if (auto* measuresArr = to->getProperty("measures").getArray()) {
                 for (const auto& mv : *measuresArr) {
                     auto* mo = mv.getDynamicObject();
                     if (!mo) continue;
                     Measure m;
-                    m.timeSigNumerator = std::max(1, static_cast<int>(mo->getProperty("timeSigNum")));
-                    m.timeSigDenominator = std::max(1, static_cast<int>(mo->getProperty("timeSigDen")));
-                    m.tempoOverride = static_cast<double>(mo->getProperty("tempoOverride"));
-                    m.repeatStart = static_cast<bool>(mo->getProperty("repeatStart"));
-                    m.repeatEnd = static_cast<bool>(mo->getProperty("repeatEnd"));
-                    m.repeatCount = std::max(2, static_cast<int>(mo->getProperty("repeatCount")));
-                    m.markerText = mo->getProperty("markerText").toString();
+                    if (mo->hasProperty("timeSigNum"))
+                        m.timeSigNumerator = std::clamp(static_cast<int>(mo->getProperty("timeSigNum")), 1, 32);
+                    if (mo->hasProperty("timeSigDen"))
+                        m.timeSigDenominator = sanitizeTimeSigDen(static_cast<int>(mo->getProperty("timeSigDen")));
+                    if (mo->hasProperty("tempoOverride"))
+                        m.tempoOverride = static_cast<double>(mo->getProperty("tempoOverride"));
+                    if (mo->hasProperty("repeatStart")) m.repeatStart = static_cast<bool>(mo->getProperty("repeatStart"));
+                    if (mo->hasProperty("repeatEnd"))   m.repeatEnd   = static_cast<bool>(mo->getProperty("repeatEnd"));
+                    if (mo->hasProperty("repeatCount")) m.repeatCount = std::max(2, static_cast<int>(mo->getProperty("repeatCount")));
+                    if (mo->hasProperty("markerText"))  m.markerText  = mo->getProperty("markerText").toString();
+                    if (mo->hasProperty("swingSubdivision")) {
+                        int swSub = static_cast<int>(mo->getProperty("swingSubdivision"));
+                        m.swingSubdivision = (swSub == 8 || swSub == 16) ? swSub : 0;
+                    }
+                    if (mo->hasProperty("swingRatioPct"))
+                        m.swingRatioPct = std::clamp(static_cast<float>(mo->getProperty("swingRatioPct")), 50.0f, 78.0f);
 
                     if (auto* beatsArr = mo->getProperty("beats").getArray()) {
                         for (const auto& bv : *beatsArr) {
                             auto* bo = bv.getDynamicObject();
                             if (!bo) continue;
                             Beat b;
-                            b.duration = static_cast<Duration>(static_cast<int>(bo->getProperty("duration")));
-                            b.isDotted = static_cast<bool>(bo->getProperty("isDotted"));
-                            b.isRest = static_cast<bool>(bo->getProperty("isRest"));
-                            b.tupletNumerator = std::max(1, static_cast<int>(bo->getProperty("tupletNum")));
-                            b.tupletDenominator = std::max(1, static_cast<int>(bo->getProperty("tupletDen")));
-                            b.downstroke = static_cast<bool>(bo->getProperty("downstroke"));
-                            b.upstroke = static_cast<bool>(bo->getProperty("upstroke"));
+                            if (bo->hasProperty("duration"))
+                                b.duration = sanitizeDuration(static_cast<int>(bo->getProperty("duration")));
+                            if (bo->hasProperty("isDotted"))   b.isDotted = static_cast<bool>(bo->getProperty("isDotted"));
+                            if (bo->hasProperty("isRest"))     b.isRest   = static_cast<bool>(bo->getProperty("isRest"));
+                            if (bo->hasProperty("tupletNum"))  b.tupletNumerator   = std::clamp(static_cast<int>(bo->getProperty("tupletNum")), 1, 16);
+                            if (bo->hasProperty("tupletDen"))  b.tupletDenominator = std::clamp(static_cast<int>(bo->getProperty("tupletDen")), 1, 16);
+                            if (bo->hasProperty("downstroke")) b.downstroke = static_cast<bool>(bo->getProperty("downstroke"));
+                            if (bo->hasProperty("upstroke"))   b.upstroke   = static_cast<bool>(bo->getProperty("upstroke"));
                             if (bo->hasProperty("strumDuration"))
                                 b.strumDuration = std::clamp(static_cast<int>(bo->getProperty("strumDuration")), 4, 128);
-                            b.chordName = bo->getProperty("chordName").toString();
+                            if (bo->hasProperty("chordName"))  b.chordName = bo->getProperty("chordName").toString();
                             if (auto* cdArr = bo->getProperty("chordDiagramFrets").getArray()) {
                                 for (const auto& cv : *cdArr)
                                     b.chordDiagramFrets.push_back(static_cast<int>(cv));
                             }
-                            b.textAnnotation = bo->getProperty("textAnnotation").toString();
+                            if (bo->hasProperty("textAnnotation")) b.textAnnotation = bo->getProperty("textAnnotation").toString();
 
                             if (auto* notesArr = bo->getProperty("notes").getArray()) {
                                 for (const auto& nv : *notesArr) {
                                     auto* no = nv.getDynamicObject();
                                     if (!no) continue;
                                     Note n;
-                                    n.stringIndex = static_cast<int>(no->getProperty("string"));
-                                    n.fret = static_cast<int>(no->getProperty("fret"));
+                                    n.stringIndex = std::clamp(static_cast<int>(no->getProperty("string")), 0, numStrings - 1);
+                                    n.fret = std::clamp(static_cast<int>(no->getProperty("fret")), 0, maxFret);
                                     n.isTied = static_cast<bool>(no->getProperty("tied"));
                                     n.isDead = static_cast<bool>(no->getProperty("dead"));
                                     n.isGhost = static_cast<bool>(no->getProperty("ghost"));
@@ -782,19 +1079,59 @@ bool Song::fromJson(const juce::var& v, Song& outSong) {
                                     n.isVibrato = static_cast<bool>(no->getProperty("vibrato"));
                                     n.isHammerOnPullOff = static_cast<bool>(no->getProperty("hopo"));
                                     n.isStaccato = static_cast<bool>(no->getProperty("staccato"));
-                                    n.bendType = static_cast<BendType>(static_cast<int>(no->getProperty("bendType")));
-                                    n.bendSemitones = static_cast<float>(no->getProperty("bendSemitones"));
-                                    n.slideType = static_cast<SlideType>(static_cast<int>(no->getProperty("slideType")));
-                                    n.harmonicType = static_cast<HarmonicType>(static_cast<int>(no->getProperty("harmonicType")));
-                                    n.dynamic = static_cast<Dynamic>(static_cast<int>(no->getProperty("dynamic")));
-                                    n.velocityOverride = static_cast<int>(no->getProperty("velocityOverride"));
+                                    if (no->hasProperty("bendType")) {
+                                        int bt = static_cast<int>(no->getProperty("bendType"));
+                                        n.bendType = (bt >= 0 && bt <= 6) ? static_cast<BendType>(bt) : BendType::None;
+                                    }
+                                    if (no->hasProperty("bendSemitones"))
+                                        n.bendSemitones = std::clamp(static_cast<float>(no->getProperty("bendSemitones")), 0.0f, 12.0f);
+                                    if (auto* bpArr = no->getProperty("bendPoints").getArray()) {
+                                        for (const auto& bpv : *bpArr) {
+                                            if (auto* bpo = bpv.getDynamicObject()) {
+                                                BendPoint bp;
+                                                bp.position = std::clamp(static_cast<float>(bpo->getProperty("p")), 0.0f, 1.0f);
+                                                bp.semitones = std::clamp(static_cast<float>(bpo->getProperty("s")), 0.0f, 6.0f);
+                                                bp.vibrato = static_cast<bool>(bpo->getProperty("v"));
+                                                n.bendPoints.push_back(bp);
+                                            }
+                                        }
+                                    }
+                                    if (no->hasProperty("bendCurveSmoothness"))
+                                        n.bendCurveSmoothness = std::clamp(static_cast<float>(no->getProperty("bendCurveSmoothness")), 0.0f, 1.0f);
+                                    if (no->hasProperty("bendVibratoOnPeak"))
+                                        n.bendVibratoOnPeak = static_cast<bool>(no->getProperty("bendVibratoOnPeak"));
+                                    if (no->hasProperty("slideType")) {
+                                        int st = static_cast<int>(no->getProperty("slideType"));
+                                        n.slideType = (st >= 0 && st <= 6) ? static_cast<SlideType>(st) : SlideType::None;
+                                    }
+                                    if (no->hasProperty("harmonicType")) {
+                                        int ht = static_cast<int>(no->getProperty("harmonicType"));
+                                        n.harmonicType = (ht >= 0 && ht <= 4) ? static_cast<HarmonicType>(ht) : HarmonicType::None;
+                                    }
+                                    if (no->hasProperty("dynamic")) {
+                                        int dy = static_cast<int>(no->getProperty("dynamic"));
+                                        n.dynamic = (dy >= 0 && dy <= 7) ? static_cast<Dynamic>(dy) : Dynamic::MF;
+                                    }
+                                    if (no->hasProperty("velocityOverride"))
+                                        n.velocityOverride = std::clamp(static_cast<int>(no->getProperty("velocityOverride")), -1, 127);
                                     if (no->hasProperty("humanizeTimingMs"))
                                         n.humanizeTimingMs = std::clamp(static_cast<float>(no->getProperty("humanizeTimingMs")), -60.0f, 60.0f);
                                     if (no->hasProperty("humanizeDurationScale"))
                                         n.humanizeDurationScale = std::clamp(static_cast<float>(no->getProperty("humanizeDurationScale")), 0.4f, 1.5f);
+                                    if (no->hasProperty("swingShiftQuarters"))
+                                        n.swingShiftQuarters = std::clamp(static_cast<float>(no->getProperty("swingShiftQuarters")), -0.35f, 0.35f);
+                                    if (no->hasProperty("swingGateScale"))
+                                        n.swingGateScale = std::clamp(static_cast<float>(no->getProperty("swingGateScale")), 0.45f, 1.6f);
+                                    if (no->hasProperty("swingVelocityDelta"))
+                                        n.swingVelocityDelta = std::clamp(static_cast<int>(no->getProperty("swingVelocityDelta")), -32, 32);
                                     b.notes.push_back(n);
                                 }
                             }
+                            std::sort(b.notes.begin(), b.notes.end(), [](const Note& a, const Note& c) {
+                                return a.stringIndex < c.stringIndex;
+                            });
+                            if (b.notes.empty())
+                                b.isRest = true;
                             m.beats.push_back(b);
                         }
                     }

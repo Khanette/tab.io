@@ -401,6 +401,55 @@ void ScoreIconButton::drawIcon(juce::Graphics& g, juce::Rectangle<float> area, j
             break;
         }
 
+        case ToolbarIcon::Swing: {
+            // Musical Swing icon: asymmetric swung beamed 8th pair + triplet '3' arc
+            auto col = active ? juce::Colours::white : theme::accentAmber;
+            float n1x = cx - 5.6f;
+            float n2x = cx + 4.8f;
+            float ny  = area.getBottom() - 6.0f;
+            float topY = area.getY() + 6.0f;
+
+            drawNotehead(g, n1x, ny, 3.1f, 2.2f, true, fg);
+            drawNotehead(g, n2x, ny, 2.9f, 2.1f, true, col);
+
+            g.setColour(fg);
+            g.drawLine(n1x + 2.5f, ny - 0.5f, n1x + 2.5f, topY, 1.5f);
+            g.setColour(col);
+            g.drawLine(n2x + 2.3f, ny - 0.5f, n2x + 2.3f, topY + 1.0f, 1.5f);
+
+            // Angled beam connecting the swung pair
+            g.setColour(fg);
+            g.drawLine(n1x + 2.5f, topY, n2x + 2.3f, topY + 1.0f, 2.4f);
+
+            // Crisp '3' shuffle indicator above the beam
+            g.setColour(col);
+            g.setFont(juce::Font(8.8f, juce::Font::bold));
+            g.drawText("3", static_cast<int>(cx - 4.0f), static_cast<int>(area.getY() - 1.5f),
+                       10, 9, juce::Justification::centred);
+            break;
+        }
+
+        case ToolbarIcon::VelocityLane: {
+            // 3 rising DAW velocity lollipop stems (Soft -> Med -> Strong)
+            float botY = area.getBottom() - 4.2f;
+            float xs[3] = { cx - 5.2f, cx, cx + 5.2f };
+            float hs[3] = { 6.0f, 10.5f, 14.0f };
+            juce::Colour cols[3] = {
+                active ? juce::Colours::white : juce::Colour(0xff2dd4bf),
+                active ? juce::Colours::white : juce::Colour(0xfff59e0b),
+                active ? juce::Colours::white : juce::Colour(0xffef4444)
+            };
+            g.setColour(softCol.withAlpha(0.5f));
+            g.drawLine(area.getX() + 3.0f, botY, area.getRight() - 3.0f, botY, 1.0f);
+            for (int i = 0; i < 3; ++i) {
+                float topY = botY - hs[i];
+                g.setColour(cols[i]);
+                g.drawLine(xs[i], botY, xs[i], topY, 1.7f);
+                g.fillEllipse(xs[i] - 2.1f, topY - 2.1f, 4.2f, 4.2f);
+            }
+            break;
+        }
+
         case ToolbarIcon::AppendBar: {
             // Measure barlines |+|
             float xL = area.getX() + 4.5f;
@@ -474,7 +523,7 @@ TechniqueToolbar::TechniqueToolbar() {
     setup(tripBtn,  [this]() { if (onToggleTriplet) onToggleTriplet(); });
     setup(restBtn,  [this]() { if (onToggleRest) onToggleRest(); });
 
-    setup(bendBtn,      [this]() { if (onToggleTechnique) onToggleTechnique("bend"); });
+    setup(bendBtn,      [this]() { if (onOpenBendDialog) onOpenBendDialog(); else if (onToggleTechnique) onToggleTechnique("bend"); });
     setup(hopoBtn,      [this]() { if (onToggleTechnique) onToggleTechnique("hopo"); });
     setup(slideBtn,     [this]() { if (onToggleTechnique) onToggleTechnique("slide"); });
     setup(pmBtn,        [this]() { if (onToggleTechnique) onToggleTechnique("pm"); });
@@ -504,6 +553,7 @@ TechniqueToolbar::TechniqueToolbar() {
     addAndMakeVisible(strumSpeedCombo);
 
     setup(chordBtn,     [this]() { if (onOpenChordDialog) onOpenChordDialog(); });
+    setup(swingBtn,     [this]() { if (onOpenSwingDialog) onOpenSwingDialog(); });
 
     dynamicCombo.setWantsKeyboardFocus(false);
     dynamicCombo.addItem("ppp", 1);
@@ -521,6 +571,9 @@ TechniqueToolbar::TechniqueToolbar() {
             onDynamicSelected(static_cast<Dynamic>(id - 1));
     };
     addAndMakeVisible(dynamicCombo);
+
+    setup(velLaneBtn, [this]() { if (onToggleVelocityLane) onToggleVelocityLane(); });
+    velLaneBtn.setToggleState(true, juce::dontSendNotification);
 
     setup(insBeatBtn, [this]() { if (onInsertBeat) onInsertBeat(); });
     setup(delBeatBtn, [this]() { if (onDeleteBeat) onDeleteBeat(); });
@@ -540,8 +593,8 @@ void TechniqueToolbar::applyLanguage() {
     tripBtn.setTooltip(i18n::tr("Triplet (3:2)  [/]", "Üçleme (3:2)  [/]"));
     restBtn.setTooltip(i18n::tr("Toggle Rest  [R]", "Sus (Rest)  [R]"));
 
-    bendBtn.setTooltip(i18n::tr("Bend (Full -> Bend-Release -> Half -> Off)  [B]  |  Remove: [Shift+B]",
-                                "Bend (Tam -> Bend-Release -> Yarım -> Kaldır)  [B]  |  Hemen Kaldır: [Shift+B]"));
+    bendBtn.setTooltip(i18n::tr("Bend & Pitch Curve Editor (VST / MPE)  [B]  |  Remove: [Shift+B]",
+                                "Bend & Perde Eğrisi Düzenleyici (VST / MPE)  [B]  |  Kaldır: [Shift+B]"));
     hopoBtn.setTooltip(i18n::tr("Hammer-On / Pull-Off  [H]", "Hammer-On / Pull-Off  [H]"));
     slideBtn.setTooltip(i18n::tr("Slide  [S]", "Slide (Kaydırma)  [S]"));
     pmBtn.setTooltip(i18n::tr("Palm Mute (P.M.)  [P]", "Palm Mute (P.M.)  [P]"));
@@ -557,14 +610,18 @@ void TechniqueToolbar::applyLanguage() {
     strumSpeedCombo.setTooltip(i18n::tr("Strum / Brush Duration (1/128 fast -> 1/4 slow arpeggiated sweep)",
                                         "Strum Süresi (1/128 hızlı -> 1/4 yavaş yayvan tarama)"));
     chordBtn.setTooltip(i18n::tr("Chord Diagram & Voicings  [A]", "Akor Diyagramı ve Pozisyonları  [A]"));
+    swingBtn.setTooltip(i18n::tr("Swing Feel & Groove (Selected Notes / Measures)  [Ctrl+Shift+W]",
+                                 "Swing / Groove Modülü (Seçili Notalar / Ölçüler)  [Ctrl+Shift+W]"));
     dynamicCombo.setTooltip(i18n::tr("Note Dynamic / Velocity (ppp - fff)", "Nota Dinamiği / Velocity (ppp - fff)"));
+    velLaneBtn.setTooltip(i18n::tr("Toggle Inline Velocity Lane below Staff  [Ctrl+Shift+L]",
+                                   "Porte Altı Velocity Düzenleyici Şeridini Aç/Kapat  [Ctrl+Shift+L]"));
 
     insBeatBtn.setTooltip(i18n::tr("Insert Beat  [Insert]", "Yeni Vuruş Ekle  [Insert]"));
     delBeatBtn.setTooltip(i18n::tr("Delete Beat  [Ctrl+Backspace]", "Vuruşu Sil  [Ctrl+Backspace]"));
     addBarBtn.setTooltip(i18n::tr("Append New Measure", "Sona Yeni Ölçü Ekle"));
 }
 
-void TechniqueToolbar::syncFromBeat(const Beat* beat, const Note* note) {
+void TechniqueToolbar::syncFromBeat(const Beat* beat, const Note* note, bool measureHasSwing) {
     auto setHl = [](ScoreIconButton& b, bool active) {
         if (b.getToggleState() != active)
             b.setToggleState(active, juce::dontSendNotification);
@@ -604,9 +661,15 @@ void TechniqueToolbar::syncFromBeat(const Beat* beat, const Note* note) {
     setHl(letRingBtn, note && note->isLetRing);
     setHl(ghostBtn,   note && note->isGhost);
     setHl(tieBtn,     note && note->isTied);
+    setHl(swingBtn,   measureHasSwing || (note && std::abs(note->swingShiftQuarters) > 0.001f));
 
     if (note)
         dynamicCombo.setSelectedId(static_cast<int>(note->dynamic) + 1, juce::dontSendNotification);
+}
+
+void TechniqueToolbar::setVelocityLaneVisible(bool visible) {
+    if (velLaneBtn.getToggleState() != visible)
+        velLaneBtn.setToggleState(visible, juce::dontSendNotification);
 }
 
 void TechniqueToolbar::paint(juce::Graphics& g) {
@@ -622,24 +685,27 @@ void TechniqueToolbar::paint(juce::Graphics& g) {
 
 void TechniqueToolbar::resized() {
     dividerXs.clear();
-    auto r = getLocalBounds().reduced(10, 5);
-    const int iconW = 31;
+    auto r = getLocalBounds().reduced(8, 5);
+    const bool compact = (getWidth() < 1120);
+    const int iconW = compact ? 26 : 31;
+    const int wideIconW = compact ? 29 : 34;
+    const int gap = compact ? 2 : 3;
 
     auto place = [&](juce::Component& c, int w) {
         if (r.getWidth() >= w) {
             c.setVisible(true);
             c.setBounds(r.removeFromLeft(w));
-            r.removeFromLeft(3);
+            r.removeFromLeft(gap);
         } else {
             c.setVisible(false);
         }
     };
 
     auto addSeparator = [&]() {
-        if (r.getWidth() >= 10) {
-            r.removeFromLeft(3);
+        if (r.getWidth() >= 8) {
+            r.removeFromLeft(compact ? 1 : 3);
             dividerXs.push_back(static_cast<float>(r.getX()) + 1.5f);
-            r.removeFromLeft(6);
+            r.removeFromLeft(compact ? 4 : 6);
         }
     };
 
@@ -657,9 +723,9 @@ void TechniqueToolbar::resized() {
 
     // Group 2: Guitar Articulations & Techniques
     place(bendBtn,    iconW);
-    place(hopoBtn,    34);
+    place(hopoBtn,    wideIconW);
     place(slideBtn,   iconW);
-    place(pmBtn,      34);
+    place(pmBtn,      wideIconW);
     place(deadBtn,    iconW);
     place(vibBtn,     iconW);
     place(harmBtn,    iconW);
@@ -668,16 +734,18 @@ void TechniqueToolbar::resized() {
     place(tieBtn,     iconW);
     addSeparator();
 
-    // Group 3: Strumming (Down / Up + Note Duration Speed) & Chords
+    // Group 3: Strumming (Down / Up + Note Duration Speed), Chords & Swing Feel
     place(downstrumBtn, iconW);
     place(upstrumBtn,   iconW);
-    place(strumSpeedCombo, 64);
+    place(strumSpeedCombo, compact ? 54 : 64);
     place(chordBtn,     iconW);
+    place(swingBtn,     iconW);
     addSeparator();
 
-    // Group 4: Dynamics & Beat/Measure Edit
-    place(dynamicCombo, 54);
-    r.removeFromLeft(4);
+    // Group 4: Dynamics, Velocity Lane & Beat/Measure Edit
+    place(dynamicCombo, compact ? 48 : 54);
+    place(velLaneBtn, iconW);
+    r.removeFromLeft(compact ? 1 : 2);
     place(insBeatBtn, iconW);
     place(delBeatBtn, iconW);
     place(addBarBtn,  iconW);

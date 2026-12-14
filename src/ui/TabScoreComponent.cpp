@@ -15,14 +15,6 @@ void midiToDiatonicStep(int midiNote, int& outStep, bool& outSharp) {
     outSharp = isSharpTable[pc];
 }
 
-juce::String bendLabel(float semitones) {
-    if (semitones <= 0.6f) return "1/4";
-    if (semitones <= 1.25f) return "1/2";
-    if (semitones <= 2.25f) return "full";
-    if (semitones <= 3.25f) return "1 1/2";
-    return "2";
-}
-
 } // namespace
 
 TabScoreComponent::TabScoreComponent() {
@@ -32,11 +24,17 @@ TabScoreComponent::TabScoreComponent() {
 
 void TabScoreComponent::setSong(Song* songPtr) {
     song = songPtr;
+    selectionActive = false;
+    isMouseDraggingSelection = false;
     clampCursor();
     refreshLayout();
 }
 
 void TabScoreComponent::setCursor(const CursorPos& pos) {
+    if (pos.trackIndex != cursor.trackIndex) {
+        selectionActive = false;
+        isMouseDraggingSelection = false;
+    }
     cursor = pos;
     clampCursor();
     lastDigitEntered = -1;
@@ -48,6 +46,16 @@ void TabScoreComponent::setCursor(const CursorPos& pos) {
 void TabScoreComponent::setShowStandardNotation(bool show) {
     showStandardNotation = show;
     refreshLayout();
+}
+
+void TabScoreComponent::setShowVelocityLane(bool show) {
+    if (showVelocityLane == show) return;
+    showVelocityLane = show;
+    hasHoveredVel = false;
+    isDraggingVelocity = false;
+    refreshLayout();
+    if (onVelocityLaneVisibilityChanged)
+        onVelocityLaneVisibilityChanged(showVelocityLane);
 }
 
 void TabScoreComponent::setZoom(float z) {
@@ -88,9 +96,24 @@ Beat* TabScoreComponent::getCursorBeat() {
     if (!tr || tr->measures.empty()) return nullptr;
     int m = std::clamp(cursor.measureIndex, 0, static_cast<int>(tr->measures.size()) - 1);
     auto& meas = tr->measures[static_cast<size_t>(m)];
+    if (meas.beats.empty())
+        return nullptr;
+    int bIdx = std::clamp(cursor.beatIndex, 0, static_cast<int>(meas.beats.size()) - 1);
+    return &meas.beats[static_cast<size_t>(bIdx)];
+}
+
+Beat* TabScoreComponent::getOrCreateCursorBeat(bool& outCreated) {
+    outCreated = false;
+    auto* tr = getActiveTrack();
+    if (!tr || tr->measures.empty()) return nullptr;
+    int m = std::clamp(cursor.measureIndex, 0, static_cast<int>(tr->measures.size()) - 1);
+    auto& meas = tr->measures[static_cast<size_t>(m)];
     if (meas.beats.empty()) {
-        Beat b; b.isRest = true;
+        Beat b;
+        b.isRest = true;
         meas.beats.push_back(b);
+        cursor.beatIndex = 0;
+        outCreated = true;
     }
     int bIdx = std::clamp(cursor.beatIndex, 0, static_cast<int>(meas.beats.size()) - 1);
     return &meas.beats[static_cast<size_t>(bIdx)];
@@ -145,7 +168,7 @@ void TabScoreComponent::rebuildLayout() {
     float notationSp = 9.0f * zoom;
     float notationH = showStandardNotation ? (notationSp * 4.0f) : 0.0f;
     float topPad = 34.0f * zoom;     // Room for markers, chords, PM, bends
-    float gapBetween = showStandardNotation ? (30.0f * zoom) : 0.0f;
+    float gapBetween = showStandardNotation ? (34.0f * zoom) : 0.0f;
     float bottomPad = 42.0f * zoom;  // Room for stems, beams, dynamics
 
     // Estimate ideal width of each measure based on beat count
@@ -183,7 +206,10 @@ void TabScoreComponent::rebuildLayout() {
             }
         }
         float rowTopPad = topPad + (rowHasChordDiagram ? (58.0f * zoom) : 0.0f);
-        float rowHeight = rowTopPad + notationH + gapBetween + tabH + bottomPad;
+        float scoreRowH = rowTopPad + notationH + gapBetween + tabH + bottomPad;
+        float velH = showVelocityLane ? (66.0f * zoom) : 0.0f;
+        float velGap = showVelocityLane ? (8.0f * zoom) : 0.0f;
+        float rowHeight = scoreRowH + velH + velGap;
 
         SystemRow row;
         row.startMeasure = mStart;
@@ -192,6 +218,8 @@ void TabScoreComponent::rebuildLayout() {
         row.height = rowHeight;
         row.notationTopY = curY + rowTopPad;
         row.tabTopY = row.notationTopY + notationH + gapBetween;
+        row.velocityTopY = curY + scoreRowH;
+        row.velocityHeight = velH;
 
         // Justify measure widths across full row (except short final row)
         float scale = (mEnd < numMeasures || accW > rowUsableW * 0.65f)
@@ -206,7 +234,7 @@ void TabScoreComponent::rebuildLayout() {
             MeasureLayout ml;
             ml.measureIndex = m;
             ml.systemIndex = sysIdx;
-            ml.bounds = juce::Rectangle<float>(x, curY, mw, rowHeight);
+            ml.bounds = juce::Rectangle<float>(x, curY, mw, scoreRowH);
             ml.notationTopY = row.notationTopY;
             ml.tabTopY = row.tabTopY;
 
@@ -220,13 +248,21 @@ void TabScoreComponent::rebuildLayout() {
             float braceTop = showStandardNotation ? row.notationTopY : row.tabTopY;
             ml.timeSigBadgeRect = juce::Rectangle<float>(x + 20.0f * zoom, braceTop - 18.0f * zoom, 32.0f * zoom, 15.0f * zoom);
 
-            // Proportional spacing weighted softly by beat duration
+            // Proportional spacing weighted softly by beat duration (+ remaining unfilled measure space
+            // so under-filled bars keep notes naturally aligned on the left instead of stretched center)
             std::vector<float> weights;
             float totalWeight = 0.0f;
             for (const auto& b : meas.beats) {
                 float w = static_cast<float>(std::pow(std::max(0.125, b.getQuarterLength()), 0.45));
                 weights.push_back(w);
                 totalWeight += w;
+            }
+            double remQ = std::max(0.0, meas.getRemainingQuarters());
+            if (!meas.beats.empty() && remQ >= 0.125 - 1e-4) {
+                // Match natural slot count for remaining quarters (e.g. 3 remaining quarters = 3 quarter slots)
+                double unitQ = 4.0 / static_cast<double>(std::max(1, meas.timeSigDenominator));
+                int remSlots = std::max(1, static_cast<int>(std::round(remQ / std::max(0.125, unitQ))));
+                totalWeight += static_cast<float>(remSlots) * static_cast<float>(std::pow(std::max(0.125, remQ / remSlots), 0.45));
             }
             if (totalWeight <= 0.0f) totalWeight = 1.0f;
 
@@ -492,7 +528,7 @@ void TabScoreComponent::drawTabBeat(juce::Graphics& g, const Track& track, const
     if (beat.chordName.isNotEmpty() || !beat.chordDiagramFrets.empty()) {
         float anchorTopY = showStandardNotation ? (tabTopY - (4.0f * 9.0f * zoom + 30.0f * zoom)) : tabTopY;
 
-        if (!beat.chordDiagramFrets.empty() && !track.isPercussion) {
+        if (beat.chordDiagramFrets.size() >= 4 && !track.isPercussion) {
             int nStr = std::clamp(static_cast<int>(beat.chordDiagramFrets.size()), 4, 8);
             float strStep = 5.4f * zoom;
             float fretStep = 6.2f * zoom;
@@ -608,7 +644,15 @@ void TabScoreComponent::drawTabBeat(juce::Graphics& g, const Track& track, const
         bool isCursorCell = (bRect.measureIndex == cursor.measureIndex
                              && bRect.beatIndex == cursor.beatIndex
                              && note.stringIndex == cursor.stringIndex);
-        if (!isCursorCell) {
+        bool isVelHighlighted = ((isDraggingVelocity && bRect.measureIndex == velDragM && bRect.beatIndex == velDragB && note.stringIndex == velDragStr)
+                                 || (!isDraggingVelocity && hasHoveredVel && bRect.measureIndex == hoveredVelM && bRect.beatIndex == hoveredVelB && note.stringIndex == hoveredVelStr));
+        if (isVelHighlighted) {
+            auto hlBox = juce::Rectangle<float>(centerX - boxW * 0.56f, ny - boxH * 0.58f, boxW * 1.12f, boxH * 1.16f);
+            g.setColour(theme::accentCyan.withAlpha(0.32f));
+            g.fillRoundedRectangle(hlBox, 3.5f);
+            g.setColour(theme::accentCyan);
+            g.drawRoundedRectangle(hlBox, 3.5f, 1.5f);
+        } else if (!isCursorCell) {
             g.setColour(theme::sheetPaper);
             g.fillRect(centerX - boxW * 0.5f, ny - boxH * 0.5f, boxW, boxH);
         }
@@ -618,32 +662,103 @@ void TabScoreComponent::drawTabBeat(juce::Graphics& g, const Track& track, const
         g.drawText(label, static_cast<int>(centerX - boxW * 0.5f), static_cast<int>(ny - boxH * 0.5f),
                    static_cast<int>(boxW), static_cast<int>(boxH), juce::Justification::centred);
 
-        // Bend curved arrow
-        if (note.bendType != BendType::None && note.bendSemitones > 0.05f) {
-            g.setColour(juce::Colour(0xffdc2626));
-            float startX = centerX + boxW * 0.45f;
-            float tipX = centerX + std::min(bRect.width * 0.45f, 18.0f * zoom);
-            float tipY = tabTopY - 12.0f * zoom;
+        // Guitar Pro 8-style Bend / Pre-Bend / Release / Bend-Release-Bend / Hold arrows
+        if (note.hasBend()) {
+            const float peakSemi = note.computePeakBendSemitones();
+            const auto bendCol = juce::Colour(0xffdc2626);
+            g.setColour(bendCol);
 
-            juce::Path bendPath;
-            bendPath.startNewSubPath(startX, ny - 2.0f);
-            bendPath.quadraticTo(tipX, ny - 2.0f, tipX, tipY);
-            g.strokePath(bendPath, juce::PathStrokeType(1.4f));
+            float topY = tabTopY - 12.5f * zoom;
+            float baseY = ny - 2.0f * zoom;
+            float availRight = std::max(14.0f * zoom, std::min(bRect.width * 0.56f, 26.0f * zoom));
 
-            // Arrowhead
-            juce::Path arrow;
-            arrow.addTriangle(tipX, tipY - 3.0f, tipX - 3.2f, tipY + 3.0f, tipX + 3.2f, tipY + 3.0f);
-            g.fillPath(arrow);
+            auto drawUpHead = [&](float x, float y) {
+                juce::Path arrow;
+                arrow.addTriangle(x, y - 3.2f * zoom, x - 3.0f * zoom, y + 2.8f * zoom, x + 3.0f * zoom, y + 2.8f * zoom);
+                g.fillPath(arrow);
+            };
+            auto drawDownHead = [&](float x, float y) {
+                juce::Path arrow;
+                arrow.addTriangle(x, y + 3.2f * zoom, x - 3.0f * zoom, y - 2.8f * zoom, x + 3.0f * zoom, y - 2.8f * zoom);
+                g.fillPath(arrow);
+            };
+            auto drawPeakLabel = [&](float cx, float y, const juce::String& txt) {
+                g.setColour(bendCol);
+                g.setFont(juce::Font(9.2f * zoom, juce::Font::bold));
+                g.drawText(txt, static_cast<int>(cx - 18.0f * zoom), static_cast<int>(y - 14.5f * zoom),
+                           static_cast<int>(36.0f * zoom), static_cast<int>(12.0f * zoom), juce::Justification::centred);
+                if (note.bendVibratoOnPeak) {
+                    g.setColour(juce::Colour(0xffd97706));
+                    juce::Path v;
+                    float vx = cx + 11.0f * zoom;
+                    float vy = y - 8.5f * zoom;
+                    v.startNewSubPath(vx, vy);
+                    v.lineTo(vx + 2.2f * zoom, vy - 2.0f * zoom);
+                    v.lineTo(vx + 4.4f * zoom, vy + 1.5f * zoom);
+                    v.lineTo(vx + 6.6f * zoom, vy - 2.0f * zoom);
+                    g.strokePath(v, juce::PathStrokeType(1.1f * zoom));
+                    g.setColour(bendCol);
+                }
+            };
 
-            g.setFont(juce::Font(9.5f * zoom, juce::Font::bold));
-            g.drawText(bendLabel(note.bendSemitones), static_cast<int>(tipX - 14), static_cast<int>(tipY - 14 * zoom),
-                       28, static_cast<int>(12 * zoom), juce::Justification::centred);
+            const juce::String lbl = Note::formatBendStepsLabel(peakSemi);
+            const float startX = centerX + boxW * 0.45f;
 
-            if (note.bendType == BendType::BendRelease || note.bendType == BendType::PreBendRelease) {
-                juce::Path relPath;
-                relPath.startNewSubPath(tipX + 2.0f, tipY);
-                relPath.quadraticTo(tipX + 9.0f * zoom, tipY + 2.0f, tipX + 9.0f * zoom, ny - 2.0f);
-                g.strokePath(relPath, juce::PathStrokeType(1.2f));
+            if (note.bendType == BendType::Hold) {
+                const float dashes[2] = { 3.0f * zoom, 2.5f * zoom };
+                g.drawDashedLine({ centerX - boxW * 0.45f, topY, centerX + availRight, topY }, dashes, 2, 1.35f * zoom);
+            } else if (note.bendType == BendType::PreBend || note.bendType == BendType::PreBendRelease) {
+                // Crisp vertical arrow rising straight up (standard Guitar Pro Pre-Bend symbol!)
+                float preX = centerX;
+                float preBotY = ny - boxH * 0.55f;
+                g.drawLine(preX, preBotY, preX, topY, 1.45f * zoom);
+                drawUpHead(preX, topY);
+                drawPeakLabel(preX, topY, lbl);
+
+                if (note.bendType == BendType::PreBendRelease) {
+                    float relEndX = centerX + availRight * 0.85f;
+                    juce::Path relPath;
+                    relPath.startNewSubPath(preX + 2.0f * zoom, topY + 1.0f * zoom);
+                    relPath.quadraticTo(relEndX, topY + 1.5f * zoom, relEndX, baseY);
+                    g.strokePath(relPath, juce::PathStrokeType(1.35f * zoom));
+                    drawDownHead(relEndX, baseY);
+                }
+            } else if (note.bendType == BendType::BendRelease) {
+                float peakX = startX + availRight * 0.42f;
+                float relEndX = startX + availRight * 0.92f;
+                juce::Path upPath;
+                upPath.startNewSubPath(startX, baseY);
+                upPath.quadraticTo(peakX, baseY, peakX, topY);
+                g.strokePath(upPath, juce::PathStrokeType(1.45f * zoom));
+                drawUpHead(peakX, topY);
+                drawPeakLabel(peakX, topY, lbl);
+
+                juce::Path dnPath;
+                dnPath.startNewSubPath(peakX + 2.2f * zoom, topY + 1.0f * zoom);
+                dnPath.quadraticTo(relEndX, topY + 1.5f * zoom, relEndX, baseY);
+                g.strokePath(dnPath, juce::PathStrokeType(1.35f * zoom));
+                drawDownHead(relEndX, baseY);
+            } else if (note.bendType == BendType::BendReleaseBend) {
+                float p1X = startX + availRight * 0.32f;
+                float dipX = startX + availRight * 0.64f;
+                float p2X = startX + availRight * 0.98f;
+                juce::Path brb;
+                brb.startNewSubPath(startX, baseY);
+                brb.quadraticTo(p1X, baseY, p1X, topY);
+                brb.quadraticTo(dipX, topY + 2.0f * zoom, dipX, baseY - 2.0f * zoom);
+                brb.quadraticTo(p2X, baseY - 2.0f * zoom, p2X, topY);
+                g.strokePath(brb, juce::PathStrokeType(1.4f * zoom));
+                drawUpHead(p2X, topY);
+                drawPeakLabel(p1X, topY, lbl);
+            } else {
+                // Classic smooth Bend upward curve
+                float tipX = startX + availRight * 0.68f;
+                juce::Path bendPath;
+                bendPath.startNewSubPath(startX, baseY);
+                bendPath.quadraticTo(tipX, baseY, tipX, topY);
+                g.strokePath(bendPath, juce::PathStrokeType(1.45f * zoom));
+                drawUpHead(tipX, topY);
+                drawPeakLabel(tipX, topY, lbl);
             }
         }
 
@@ -716,7 +831,7 @@ void TabScoreComponent::drawTabBeat(juce::Graphics& g, const Track& track, const
                 g.strokePath(tieArc, juce::PathStrokeType(1.3f));
             }
         }
-        if (isSystemStartBeat && note.isTied && !note.isDead) {
+        if (isSystemStartBeat && prevSystemNoteOnStr && note.isTied && !note.isDead) {
             g.setColour(theme::sheetInk.withAlpha(0.82f));
             float arcY = ny + 6.5f * zoom;
             float tx1 = bRect.x - 10.0f * zoom;
@@ -727,24 +842,32 @@ void TabScoreComponent::drawTabBeat(juce::Graphics& g, const Track& track, const
             g.strokePath(tieArc, juce::PathStrokeType(1.3f));
         }
 
-        // Slide line to next beat (works seamlessly across barlines & system line breaks!)
+        // Slide line (incoming from left for SlideIn*, outgoing to right for Legato/Shift/SlideOut*)
         if (note.slideType != SlideType::None) {
             g.setColour(juce::Colour(0xff2563eb));
-            float sx1 = centerX + boxW * 0.5f + 1.0f;
-            bool isOutOnly = (note.slideType == SlideType::SlideOutDown || note.slideType == SlideType::SlideOutUp);
-            bool down = (note.slideType == SlideType::SlideOutDown);
-            if (!isOutOnly && nextNoteOnStr)
-                down = (nextNoteOnStr->fret < note.fret);
+            bool isSlideIn = (note.slideType == SlideType::SlideInBelow || note.slideType == SlideType::SlideInAbove);
+            if (isSlideIn) {
+                float sx2 = centerX - boxW * 0.5f - 1.0f;
+                float sx1 = sx2 - 12.0f * zoom;
+                bool fromAbove = (note.slideType == SlideType::SlideInAbove);
+                g.drawLine(sx1, fromAbove ? (ny - 3.5f) : (ny + 3.5f), sx2, fromAbove ? (ny + 3.5f) : (ny - 3.5f), 1.6f);
+            } else {
+                float sx1 = centerX + boxW * 0.5f + 1.0f;
+                bool isOutOnly = (note.slideType == SlideType::SlideOutDown || note.slideType == SlideType::SlideOutUp);
+                bool down = (note.slideType == SlideType::SlideOutDown);
+                if (!isOutOnly && nextNoteOnStr)
+                    down = (nextNoteOnStr->fret < note.fret);
 
-            float sx2 = centerX + 16.0f * zoom;
-            if (!isOutOnly) {
-                if (nextOnSameSystem && resolvedNextRect)
-                    sx2 = resolvedNextRect->x + resolvedNextRect->width * 0.5f - 8.5f * zoom;
-                else if (curMl && nextNoteOnStr)
-                    sx2 = curMl->bounds.getRight() + 4.0f * zoom;
+                float sx2 = centerX + 16.0f * zoom;
+                if (!isOutOnly) {
+                    if (nextOnSameSystem && resolvedNextRect)
+                        sx2 = resolvedNextRect->x + resolvedNextRect->width * 0.5f - 8.5f * zoom;
+                    else if (curMl && nextNoteOnStr)
+                        sx2 = curMl->bounds.getRight() + 4.0f * zoom;
+                }
+                if (sx2 > sx1 + 2.0f)
+                    g.drawLine(sx1, down ? (ny - 3.5f) : (ny + 3.5f), sx2, down ? (ny + 3.5f) : (ny - 3.5f), 1.6f);
             }
-            if (sx2 > sx1 + 2.0f)
-                g.drawLine(sx1, down ? (ny - 3.5f) : (ny + 3.5f), sx2, down ? (ny + 3.5f) : (ny - 3.5f), 1.6f);
         }
         if (isSystemStartBeat && prevSystemNoteOnStr
             && (prevSystemNoteOnStr->slideType == SlideType::LegatoSlide || prevSystemNoteOnStr->slideType == SlideType::ShiftSlide)) {
@@ -857,24 +980,26 @@ void TabScoreComponent::drawTabBeat(juce::Graphics& g, const Track& track, const
         }
     }
 
-    // Beat-level annotations above tab
-    if (anyPalmMute) {
-        g.setColour(juce::Colour(0xff7c3aed));
-        g.setFont(juce::Font(9.5f * zoom, juce::Font::bold));
-        g.drawText("P.M.", static_cast<int>(centerX - 14), static_cast<int>(tabTopY - 15 * zoom),
-                   28, static_cast<int>(12 * zoom), juce::Justification::centred);
-    }
+    // Beat-level annotations above tab (clean vertical stacking so Vibrato, Strum Π/V & P.M. never collide!)
+    const bool hasStrumPick = (!beat.isRest && !beat.notes.empty() && (beat.downstroke || beat.upstroke));
     if (anyVibrato) {
         g.setColour(juce::Colour(0xffd97706));
         juce::Path vib;
-        float vy = tabTopY - 6.0f * zoom;
+        float vy = tabTopY - 5.5f * zoom;
         float vx = centerX - 10.0f * zoom;
         vib.startNewSubPath(vx, vy);
         for (int k = 0; k < 5; ++k) {
-            vib.lineTo(vx + (k * 4.0f + 2.0f) * zoom, vy - 2.5f * zoom);
-            vib.lineTo(vx + (k * 4.0f + 4.0f) * zoom, vy + 1.5f * zoom);
+            vib.lineTo(vx + (k * 4.0f + 2.0f) * zoom, vy - 2.3f * zoom);
+            vib.lineTo(vx + (k * 4.0f + 4.0f) * zoom, vy + 1.3f * zoom);
         }
         g.strokePath(vib, juce::PathStrokeType(1.3f));
+    }
+    if (anyPalmMute) {
+        g.setColour(juce::Colour(0xff7c3aed));
+        g.setFont(juce::Font(9.5f * zoom, juce::Font::bold));
+        float pmY = hasStrumPick ? (tabTopY - 24.5f * zoom) : (tabTopY - 15.5f * zoom);
+        g.drawText("P.M.", static_cast<int>(centerX - 14), static_cast<int>(pmY),
+                   28, static_cast<int>(12 * zoom), juce::Justification::centred);
     }
     if (anyLetRing) {
         g.setColour(juce::Colour(0xff0284c7));
@@ -923,7 +1048,8 @@ void TabScoreComponent::drawRhythmStemsAndBeams(juce::Graphics& g, const Measure
         else if (beat.duration == Duration::ThirtySecond) beamCount = 3;
 
         if (beamCount > 0) {
-            bool hasNextBeam = (i + 1 < meas.beats.size() && !meas.beats[i + 1].isRest
+            bool hasNextBeam = (i + 1 < meas.beats.size() && i + 1 < ml.beats.size()
+                && !meas.beats[i + 1].isRest
                 && static_cast<int>(meas.beats[i + 1].duration) >= 8);
             bool hasPrevBeam = (i > 0 && !meas.beats[i - 1].isRest
                 && static_cast<int>(meas.beats[i - 1].duration) >= 8);
@@ -1037,7 +1163,7 @@ void TabScoreComponent::drawSystem(juce::Graphics& g, const SystemRow& sys, cons
     }
 
     // Draw each measure in system
-    for (int m = sys.startMeasure; m < sys.endMeasure && m < static_cast<int>(measureLayouts.size()); ++m) {
+    for (int m = sys.startMeasure; m < sys.endMeasure && m < static_cast<int>(measureLayouts.size()) && m < static_cast<int>(track.measures.size()); ++m) {
         const auto& ml = measureLayouts[static_cast<size_t>(m)];
         const auto& meas = track.measures[static_cast<size_t>(m)];
 
@@ -1083,11 +1209,42 @@ void TabScoreComponent::drawSystem(juce::Graphics& g, const SystemRow& sys, cons
                        juce::Justification::left);
         }
 
-        // Section marker
+        // Section marker & Guitar Pro-style Swing Feel badge
+        float hdrRightX = ml.timeSigBadgeRect.getRight() + 6.0f * zoom;
+        if (std::abs(usedQ - capQ) > 0.02)
+            hdrRightX += 56.0f * zoom;
+
+        if (meas.swingSubdivision > 0 && meas.swingRatioPct > 50.5f) {
+            bool prevSame = false;
+            if (m > 0) {
+                const auto& pm = track.measures[static_cast<size_t>(m - 1)];
+                prevSame = (pm.swingSubdivision == meas.swingSubdivision
+                            && std::abs(pm.swingRatioPct - meas.swingRatioPct) < 0.4f);
+            }
+            if (!prevSame) {
+                float availW = ml.bounds.getRight() - 4.0f * zoom - hdrRightX;
+                if (availW >= 44.0f * zoom) {
+                    juce::String swText = (availW < 68.0f * zoom)
+                        ? (juce::String(meas.swingSubdivision == 16 ? "Sw16 " : "Sw8 ") + juce::String(static_cast<int>(std::round(meas.swingRatioPct))) + "%")
+                        : (juce::String(meas.swingSubdivision == 16 ? "Swing 16th " : "Swing 8th ") + juce::String(static_cast<int>(std::round(meas.swingRatioPct))) + "%");
+                    float swW = std::min(availW, std::max(46.0f * zoom, swText.length() * 5.1f * zoom + 10.0f * zoom));
+                    juce::Rectangle<float> swRect(hdrRightX, braceTop - 16.5f * zoom, swW, 13.0f * zoom);
+                    g.setColour(juce::Colour(0xfffef3c7));
+                    g.fillRoundedRectangle(swRect, 3.0f * zoom);
+                    g.setColour(juce::Colour(0xffd97706));
+                    g.drawRoundedRectangle(swRect, 3.0f * zoom, 0.9f);
+                    g.setColour(juce::Colour(0xff92400e));
+                    g.setFont(juce::Font(8.4f * zoom, juce::Font::bold));
+                    g.drawText(swText, swRect.toNearestInt(), juce::Justification::centred);
+                    hdrRightX = swRect.getRight() + 5.0f * zoom;
+                }
+            }
+        }
+
         if (meas.markerText.isNotEmpty()) {
             g.setColour(juce::Colour(0xff0f766e));
             g.setFont(juce::Font(10.5f * zoom, juce::Font::bold));
-            g.drawText(meas.markerText, static_cast<int>(ml.timeSigBadgeRect.getRight() + 8.0f * zoom),
+            g.drawText(meas.markerText, static_cast<int>(hdrRightX),
                        static_cast<int>(braceTop - 18 * zoom), 140, static_cast<int>(14 * zoom), juce::Justification::left);
         }
 
@@ -1116,7 +1273,42 @@ void TabScoreComponent::drawSystem(juce::Graphics& g, const SystemRow& sys, cons
         if (isLast)
             g.drawLine(rx - 5.0f, braceTop, rx - 5.0f, braceBottom, 1.2f);
 
-        // Draw beats
+        // Draw beats (or empty-measure cursor/selection/playhead if all beats/rests were deleted)
+        if (meas.beats.empty()) {
+            float emptyLeftInset = (timeSigChanged || m == sys.startMeasure) ? (28.0f * zoom) : (16.0f * zoom);
+            float emptyX = ml.bounds.getX() + emptyLeftInset;
+            float emptyW = std::max(24.0f * zoom, ml.bounds.getWidth() - emptyLeftInset - 12.0f * zoom);
+            float emptyCx = emptyX + 16.0f * zoom;
+
+            if (selectionActive) {
+                BeatAddress selS, selE;
+                getNormalizedSelection(selS, selE);
+                if (m >= selS.measureIndex && m <= selE.measureIndex) {
+                    g.setColour(theme::accentBlue.withAlpha(0.22f));
+                    g.fillRect(emptyX, braceTop - 3.0f, emptyW, (braceBottom - braceTop) + 6.0f);
+                    g.setColour(theme::accentBlue.withAlpha(0.55f));
+                    g.drawLine(emptyX, braceTop - 3.0f, emptyX + emptyW, braceTop - 3.0f, 1.5f);
+                }
+            }
+
+            if (playheadActive && m == playheadMeasure) {
+                g.setColour(theme::accentRed);
+                g.drawLine(emptyCx, braceTop - 6.0f, emptyCx, braceBottom + 20.0f * zoom, 2.0f);
+            }
+
+            if (m == cursor.measureIndex) {
+                g.setColour(theme::accentBlue.withAlpha(0.08f));
+                g.fillRect(emptyCx - 14.0f * zoom, sys.tabTopY - 6.0f, 28.0f * zoom, tabH + 12.0f);
+
+                float cy = sys.tabTopY + static_cast<float>(cursor.stringIndex) * stringSp;
+                auto curBox = juce::Rectangle<float>(emptyCx - 10.5f * zoom, cy - 7.5f * zoom, 21.0f * zoom, 15.0f * zoom);
+                g.setColour(theme::cursorFill.withAlpha(0.88f));
+                g.fillRoundedRectangle(curBox, 3.0f);
+                g.setColour(theme::cursorBorder);
+                g.drawRoundedRectangle(curBox, 3.0f, 1.6f);
+            }
+        }
+
         for (size_t bi = 0; bi < meas.beats.size() && bi < ml.beats.size(); ++bi) {
             const auto& br = ml.beats[bi];
             const BeatRect* nextBr = (bi + 1 < ml.beats.size()) ? &ml.beats[bi + 1] : nullptr;
@@ -1160,7 +1352,405 @@ void TabScoreComponent::drawSystem(juce::Graphics& g, const SystemRow& sys, cons
         drawRhythmStemsAndBeams(g, meas, ml, sys.tabTopY + tabH);
     }
 
+    if (showVelocityLane && sys.velocityHeight > 10.0f
+        && sys.startMeasure >= 0 && sys.startMeasure < static_cast<int>(measureLayouts.size())) {
+        int sysIdx = measureLayouts[static_cast<size_t>(sys.startMeasure)].systemIndex;
+        drawVelocityLane(g, sys, sysIdx, track, innerLeft, 48.0f * zoom);
+    }
+
     (void)pw;
+}
+
+std::vector<TabScoreComponent::VelocityStemHit> TabScoreComponent::collectSystemVelocityStems(int sysIndex) const {
+    std::vector<VelocityStemHit> out;
+    const auto* tr = getActiveTrack();
+    if (!tr || !showVelocityLane || sysIndex < 0 || sysIndex >= static_cast<int>(systems.size()))
+        return out;
+
+    const auto& sys = systems[static_cast<size_t>(sysIndex)];
+    if (sys.velocityHeight < 12.0f) return out;
+
+    const float laneTop = sys.velocityTopY + 13.0f * zoom;
+    const float laneBot = sys.velocityTopY + sys.velocityHeight - 8.0f * zoom;
+    const float laneSpan = std::max(10.0f, laneBot - laneTop);
+
+    for (int m = sys.startMeasure; m < sys.endMeasure && m < static_cast<int>(tr->measures.size())
+         && m < static_cast<int>(measureLayouts.size()); ++m) {
+        const auto& meas = tr->measures[static_cast<size_t>(m)];
+        const auto& ml = measureLayouts[static_cast<size_t>(m)];
+        for (size_t bi = 0; bi < meas.beats.size() && bi < ml.beats.size(); ++bi) {
+            const auto& beat = meas.beats[bi];
+            if (beat.isRest || beat.notes.empty()) continue;
+
+            // Collect audible (non-tied) notes ordered low-string -> high-string left-to-right
+            std::vector<const Note*> audible;
+            audible.reserve(beat.notes.size());
+            for (auto it = beat.notes.rbegin(); it != beat.notes.rend(); ++it) {
+                if (!it->isTied)
+                    audible.push_back(&(*it));
+            }
+            if (audible.empty()) continue;
+
+            const auto& br = ml.beats[bi];
+            const float cx = br.x + br.width * 0.5f;
+            const int nCount = static_cast<int>(audible.size());
+            const float usableW = std::max(8.0f, br.width - 10.0f * zoom);
+            const float stepX = (nCount > 1)
+                ? std::min(9.5f * zoom, usableW / static_cast<float>(nCount - 1))
+                : 0.0f;
+            const float startX = cx - stepX * static_cast<float>(nCount - 1) * 0.5f;
+
+            for (int k = 0; k < nCount; ++k) {
+                const Note* n = audible[static_cast<size_t>(k)];
+                int vel = std::clamp(n->computeVelocity(), 1, 127);
+                float sx = startX + static_cast<float>(k) * stepX;
+                float topY = laneBot - (static_cast<float>(vel) / 127.0f) * laneSpan;
+                out.push_back({ sysIndex, m, static_cast<int>(bi), n->stringIndex,
+                                sx, topY, laneTop, laneBot, vel });
+            }
+        }
+    }
+    return out;
+}
+
+int TabScoreComponent::findVelocityLaneSystemAt(float mx, float my) const {
+    if (!showVelocityLane) return -1;
+    const float innerLeft = pageLeft + 26.0f;
+    const float innerRight = pageLeft + pageWidth - 26.0f;
+    if (mx < innerLeft || mx > innerRight) return -1;
+    for (int i = 0; i < static_cast<int>(systems.size()); ++i) {
+        const auto& sys = systems[static_cast<size_t>(i)];
+        if (sys.velocityHeight > 10.0f && my >= sys.velocityTopY - 3.0f && my <= sys.velocityTopY + sys.velocityHeight + 3.0f)
+            return i;
+    }
+    return -1;
+}
+
+bool TabScoreComponent::hitTestVelocityStem(float mx, float my, VelocityStemHit& outHit, float maxHorizDistPx) const {
+    int sysIdx = findVelocityLaneSystemAt(mx, my);
+    if (sysIdx < 0) return false;
+    auto stems = collectSystemVelocityStems(sysIdx);
+    float bestDist = maxHorizDistPx * std::max(0.85f, zoom);
+    bool found = false;
+    for (const auto& s : stems) {
+        float dx = std::abs(mx - s.x);
+        if (dx <= bestDist) {
+            bestDist = dx;
+            outHit = s;
+            found = true;
+        }
+    }
+    return found;
+}
+
+int TabScoreComponent::velocityFromLaneY(float my, const SystemRow& sys) const {
+    const float laneTop = sys.velocityTopY + 13.0f * zoom;
+    const float laneBot = sys.velocityTopY + sys.velocityHeight - 8.0f * zoom;
+    const float span = std::max(10.0f, laneBot - laneTop);
+    float norm = std::clamp((laneBot - my) / span, 0.0f, 1.0f);
+    return std::clamp(static_cast<int>(std::round(norm * 126.0f)) + 1, 1, 127);
+}
+
+void TabScoreComponent::drawVelocityLane(juce::Graphics& g, const SystemRow& sys, int sysIndex,
+                                         const Track& track, float innerLeft, float clefMargin) {
+    if (sys.startMeasure < 0 || sys.endMeasure <= sys.startMeasure
+        || sys.endMeasure > static_cast<int>(measureLayouts.size()))
+        return;
+
+    const float laneRight = measureLayouts[static_cast<size_t>(sys.endMeasure - 1)].bounds.getRight();
+    const float plotLeft = innerLeft + clefMargin;
+    const juce::Rectangle<float> fullRect(innerLeft, sys.velocityTopY, std::max(60.0f, laneRight - innerLeft), sys.velocityHeight);
+
+    const float laneTop = sys.velocityTopY + 13.0f * zoom;
+    const float laneBot = sys.velocityTopY + sys.velocityHeight - 8.0f * zoom;
+    const float laneSpan = std::max(10.0f, laneBot - laneTop);
+
+    // Dark studio DAW velocity lane strip
+    g.setColour(juce::Colour(0xff161c28));
+    g.fillRoundedRectangle(fullRect, 5.0f);
+    g.setColour(juce::Colour(0xff2c374c));
+    g.drawRoundedRectangle(fullRect, 5.0f, 1.0f);
+
+    // Left margin header ("VEL" badge + 127 / 64 / 0 axis ticks)
+    g.setColour(juce::Colour(0xff1f2839));
+    g.fillRoundedRectangle(innerLeft + 1.0f, sys.velocityTopY + 1.0f, clefMargin - 2.0f, sys.velocityHeight - 2.0f, 4.0f);
+    g.setColour(juce::Colour(0xff2c374c));
+    g.drawVerticalLine(static_cast<int>(std::round(plotLeft)), sys.velocityTopY + 2.0f, fullRect.getBottom() - 2.0f);
+
+    g.setColour(theme::accentCyan);
+    g.setFont(juce::Font(8.8f * zoom, juce::Font::bold));
+    g.drawText("VEL", static_cast<int>(innerLeft + 3.0f), static_cast<int>(sys.velocityTopY + 2.0f),
+               static_cast<int>(clefMargin - 6.0f), static_cast<int>(11.0f * zoom), juce::Justification::centredLeft);
+
+    auto drawTick = [&](int v, juce::Colour col) {
+        float ty = laneBot - (static_cast<float>(v) / 127.0f) * laneSpan;
+        g.setColour(col);
+        g.setFont(juce::Font(7.6f * zoom));
+        g.drawText(juce::String(v), static_cast<int>(innerLeft + 2.0f), static_cast<int>(ty - 5.0f * zoom),
+                   static_cast<int>(clefMargin - 6.0f), static_cast<int>(10.0f * zoom), juce::Justification::centredRight);
+    };
+    drawTick(127, theme::textSecondary.withAlpha(0.85f));
+    drawTick(64,  theme::textSecondary.withAlpha(0.65f));
+    drawTick(0,   theme::textSecondary.withAlpha(0.55f));
+
+    // Horizontal guide lines (127, 96, 64, 32, 0)
+    for (int v : { 0, 32, 64, 96, 127 }) {
+        float gy = laneBot - (static_cast<float>(v) / 127.0f) * laneSpan;
+        bool major = (v == 0 || v == 64 || v == 127);
+        g.setColour(major ? juce::Colour(0xff2d384f) : juce::Colour(0xff20283a));
+        g.drawHorizontalLine(static_cast<int>(std::round(gy)), plotLeft + 1.0f, laneRight - 2.0f);
+    }
+
+    // Subtle articulation band markers on left edge when Evolution velocity ranges are active
+    if (!track.isPercussion && track.articulation.useVelocityArticulationRanges) {
+        const auto& a = track.articulation;
+        auto drawBandTick = [&](int thresholdVel, juce::Colour c) {
+            float by = laneBot - (static_cast<float>(std::clamp(thresholdVel, 1, 127)) / 127.0f) * laneSpan;
+            g.setColour(c.withAlpha(0.55f));
+            g.drawHorizontalLine(static_cast<int>(std::round(by)), plotLeft + 1.0f, plotLeft + 8.0f * zoom);
+        };
+        drawBandTick(a.palmMuteVelMax, theme::accentAmber);
+        drawBandTick(a.sustainVelMax,  theme::accentRed);
+    }
+
+    // Vertical measure barlines + selection washes + playhead line inside velocity lane
+    for (int m = sys.startMeasure; m < sys.endMeasure && m < static_cast<int>(track.measures.size())
+         && m < static_cast<int>(measureLayouts.size()); ++m) {
+        const auto& ml = measureLayouts[static_cast<size_t>(m)];
+        const auto& meas = track.measures[static_cast<size_t>(m)];
+        if (m < sys.endMeasure - 1) {
+            g.setColour(juce::Colour(0xff334155));
+            g.drawVerticalLine(static_cast<int>(std::round(ml.bounds.getRight())), sys.velocityTopY + 2.0f, fullRect.getBottom() - 2.0f);
+        }
+
+        for (size_t bi = 0; bi < meas.beats.size() && bi < ml.beats.size(); ++bi) {
+            const auto& br = ml.beats[bi];
+            if (isBeatSelected(m, static_cast<int>(bi))) {
+                g.setColour(theme::accentBlue.withAlpha(isDraggingVelocity && velDragGroupMode ? 0.30f : 0.22f));
+                g.fillRect(br.x, sys.velocityTopY + 1.5f, br.width, sys.velocityHeight - 3.0f);
+                g.setColour(theme::accentCyan.withAlpha(0.75f));
+                g.drawLine(br.x, sys.velocityTopY + 1.5f, br.x + br.width, sys.velocityTopY + 1.5f, 1.8f);
+            }
+            if (playheadActive && m == playheadMeasure && static_cast<int>(bi) == playheadBeat) {
+                float px = br.x + br.width * 0.5f;
+                g.setColour(theme::accentRed.withAlpha(0.85f));
+                g.drawLine(px, sys.velocityTopY + 1.0f, px, fullRect.getBottom() - 1.0f, 1.8f);
+            }
+        }
+    }
+
+    // Velocity-to-color palette (Cool Blue soft -> Teal medium -> Amber strong -> Crimson accent)
+    auto velColour = [](int v) -> juce::Colour {
+        if (v <= 36)  return juce::Colour(0xff60a5fa);
+        if (v <= 74)  return juce::Colour(0xff2dd4bf);
+        if (v <= 104) return juce::Colour(0xfff59e0b);
+        return juce::Colour(0xffef4444);
+    };
+
+    auto stems = collectSystemVelocityStems(sysIndex);
+    float lastNumberX = -1000.0f;
+    const VelocityStemHit* activeHudStem = nullptr;
+
+    for (const auto& s : stems) {
+        bool isSelectedStem = selectionActive && isBeatSelected(s.measureIndex, s.beatIndex);
+        bool isDraggedAnchor = isDraggingVelocity && s.measureIndex == velDragM && s.beatIndex == velDragB && s.stringIndex == velDragStr;
+        bool isGroupDragged = isDraggingVelocity && velDragGroupMode && isSelectedStem;
+        bool isHovered = !isDraggingVelocity && hasHoveredVel && s.measureIndex == hoveredVelM && s.beatIndex == hoveredVelB && s.stringIndex == hoveredVelStr;
+        bool isFocused = isDraggedAnchor || isHovered || isGroupDragged;
+        if (isDraggedAnchor || (!isDraggingVelocity && isHovered))
+            activeHudStem = &s;
+
+        const Note* nPtr = nullptr;
+        if (s.measureIndex >= 0 && s.measureIndex < static_cast<int>(track.measures.size())) {
+            const auto& mm = track.measures[static_cast<size_t>(s.measureIndex)];
+            if (s.beatIndex >= 0 && s.beatIndex < static_cast<int>(mm.beats.size()))
+                nPtr = mm.beats[static_cast<size_t>(s.beatIndex)].findNoteOnString(s.stringIndex);
+        }
+        bool isCustomOverride = (nPtr && nPtr->velocityOverride >= 1);
+
+        auto col = velColour(s.velocity);
+        float stemH = std::max(2.0f, s.laneBottomY - s.stemTopY);
+
+        // Translucent bar glow + crisp core stem (brighter when selected!)
+        g.setColour(col.withAlpha(isFocused ? 0.40f : (isSelectedStem ? 0.30f : 0.18f)));
+        g.fillRoundedRectangle(s.x - 2.6f * zoom, s.stemTopY, 5.2f * zoom, stemH, 1.8f);
+
+        g.setColour((isFocused || isSelectedStem) ? col.brighter(0.22f) : col);
+        g.drawLine(s.x, s.laneBottomY, s.x, s.stemTopY, ((isFocused || isSelectedStem) ? 2.3f : 1.75f) * zoom);
+
+        // Lollipop handle (selected stems show crisp white-ringed glowing caps just like DAW Piano Roll!)
+        float rad = (isFocused ? 4.3f : (isSelectedStem ? 3.8f : 3.1f)) * zoom;
+        if (isFocused || isSelectedStem) {
+            g.setColour((isSelectedStem ? theme::accentCyan : col).withAlpha(isFocused ? 0.34f : 0.22f));
+            g.fillEllipse(s.x - rad * 1.8f, s.stemTopY - rad * 1.8f, rad * 3.6f, rad * 3.6f);
+        }
+        g.setColour((isFocused || isSelectedStem) ? juce::Colours::white : col);
+        g.fillEllipse(s.x - rad, s.stemTopY - rad, rad * 2.0f, rad * 2.0f);
+        if (!isCustomOverride && !isFocused && !isSelectedStem) {
+            g.setColour(juce::Colour(0xff161c28));
+            float innerR = rad * 0.45f;
+            g.fillEllipse(s.x - innerR, s.stemTopY - innerR, innerR * 2.0f, innerR * 2.0f);
+        } else if (isFocused || isSelectedStem) {
+            g.setColour(isSelectedStem ? theme::accentCyan : col);
+            g.drawEllipse(s.x - rad, s.stemTopY - rad, rad * 2.0f, rad * 2.0f, 1.5f);
+        }
+
+        // Compact numeric velocity label (decluttered cleanly when chord stems are close)
+        if (!isDraggedAnchor && !isHovered && (s.x - lastNumberX) >= 16.0f * zoom) {
+            g.setColour((isSelectedStem || isCustomOverride) ? theme::textPrimary.withAlpha(0.95f) : theme::textSecondary.withAlpha(0.75f));
+            g.setFont(juce::Font(7.8f * zoom, (isSelectedStem || isCustomOverride) ? juce::Font::bold : juce::Font::plain));
+            g.drawText(juce::String(s.velocity), static_cast<int>(s.x - 11.0f * zoom),
+                       static_cast<int>(sys.velocityTopY + 1.0f), static_cast<int>(22.0f * zoom),
+                       static_cast<int>(10.5f * zoom), juce::Justification::centred);
+            lastNumberX = s.x;
+        }
+    }
+
+    // Floating crisp HUD pill for hovered / actively dragged note (or Group Selection delta!)
+    if (activeHudStem != nullptr) {
+        const auto& hs = *activeHudStem;
+        juce::String pillTxt;
+        juce::Colour borderCol = velColour(hs.velocity);
+
+        if (isDraggingVelocity && velDragGroupMode && !velDragGroupEntries.empty()) {
+            int sumVel = 0;
+            for (const auto& ge : velDragGroupEntries)
+                sumVel += std::clamp(ge.initialVelocity + velDragGroupDelta, 1, 127);
+            int avgVel = sumVel / std::max(1, static_cast<int>(velDragGroupEntries.size()));
+            juce::String sign = (velDragGroupDelta >= 0) ? "+" : "";
+            pillTxt = juce::String(velDragGroupEntries.size())
+                    + i18n::tr(" notes • ", " nota • ")
+                    + sign + juce::String(velDragGroupDelta) + " vel"
+                    + " (" + i18n::tr("Avg ", "Ort ") + juce::String(avgVel) + ")";
+            borderCol = theme::accentCyan;
+        } else {
+            juce::String noteTag;
+            if (hs.measureIndex >= 0 && hs.measureIndex < static_cast<int>(track.measures.size())) {
+                const auto& mm = track.measures[static_cast<size_t>(hs.measureIndex)];
+                if (hs.beatIndex >= 0 && hs.beatIndex < static_cast<int>(mm.beats.size())) {
+                    if (const auto* n = mm.beats[static_cast<size_t>(hs.beatIndex)].findNoteOnString(hs.stringIndex)) {
+                        if (track.isPercussion) {
+                            if (const auto* dp = findDrumPieceByMidi(n->fret))
+                                noteTag = i18n::isTurkish() ? juce::String::fromUTF8(dp->nameTr) : juce::String(dp->nameEn);
+                            else
+                                noteTag = "#" + juce::String(n->fret);
+                        } else {
+                            noteTag = "S" + juce::String(hs.stringIndex + 1) + " F" + juce::String(n->fret);
+                        }
+                    }
+                }
+            }
+            pillTxt = (noteTag.isNotEmpty() ? (noteTag + " • ") : "") + "Vel " + juce::String(hs.velocity);
+            if (selectionActive && isBeatSelected(hs.measureIndex, hs.beatIndex))
+                pillTxt += i18n::tr(" [Group]", " [Grup]");
+        }
+
+        float pillW = std::max(72.0f * zoom, static_cast<float>(pillTxt.length()) * 5.4f * zoom + 14.0f * zoom);
+        float pillH = 15.0f * zoom;
+        float px = std::clamp(hs.x - pillW * 0.5f, plotLeft + 3.0f, std::max(plotLeft + 3.0f, laneRight - pillW - 3.0f));
+        float py = sys.velocityTopY + 1.0f;
+        juce::Rectangle<float> pillRect(px, py, pillW, pillH);
+
+        g.setColour(juce::Colour(0xff0b1220).withAlpha(0.95f));
+        g.fillRoundedRectangle(pillRect, 4.0f);
+        g.setColour(borderCol);
+        g.drawRoundedRectangle(pillRect, 4.0f, 1.3f);
+        g.setColour(juce::Colours::white);
+        g.setFont(juce::Font(8.8f * zoom, juce::Font::bold));
+        g.drawText(pillTxt, pillRect.toNearestInt(), juce::Justification::centred);
+    }
+}
+
+void TabScoreComponent::showVelocityLaneContextMenu(int sysIdx, const VelocityStemHit* clickedStem, juce::Point<int> screenPos) {
+    auto* tr = getActiveTrack();
+    if (!tr) return;
+
+    int clickedM = clickedStem ? clickedStem->measureIndex : cursor.measureIndex;
+    int clickedB = clickedStem ? clickedStem->beatIndex : cursor.beatIndex;
+    int clickedS = clickedStem ? clickedStem->stringIndex : cursor.stringIndex;
+    bool hasClicked = (clickedStem != nullptr);
+
+    juce::PopupMenu m;
+    if (hasClicked)
+        m.addItem(1, i18n::tr("Reset This Note's Velocity to Default", "Bu Notanın Velocity'sini Varsayılana Sıfırla"));
+    m.addItem(2, i18n::tr("Crescendo (Soft -> Loud) on Selection / Measure", "Crescendo (Yumuşak -> Güçlü) — Seçim / Ölçü"));
+    m.addItem(3, i18n::tr("Decrescendo (Loud -> Soft) on Selection / Measure", "Decrescendo (Güçlü -> Yumuşak) — Seçim / Ölçü"));
+    m.addSeparator();
+    m.addItem(4, i18n::tr("Set Selection / Measure Velocity: Soft (55)", "Seçim / Ölçü Velocity: Yumuşak (55)"));
+    m.addItem(5, i18n::tr("Set Selection / Measure Velocity: Medium (90)", "Seçim / Ölçü Velocity: Orta (90)"));
+    m.addItem(6, i18n::tr("Set Selection / Measure Velocity: Strong (115)", "Seçim / Ölçü Velocity: Güçlü (115)"));
+    m.addItem(7, i18n::tr("Set Selection / Measure Velocity: Max (127)", "Seçim / Ölçü Velocity: Maksimum (127)"));
+    m.addSeparator();
+    m.addItem(8, i18n::tr("Reset All Velocities in Selection / Measure", "Seçim / Ölçüdeki Tüm Velocity'leri Sıfırla"));
+    m.addSeparator();
+    m.addItem(9, i18n::tr("Hide Velocity Lane", "Velocity Şeridini Gizle"));
+
+    (void)sysIdx;
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
+        [this, hasClicked, clickedM, clickedB, clickedS](int res) {
+            if (res == 0) return;
+            if (res == 9) {
+                setShowVelocityLane(false);
+                return;
+            }
+            auto* track = getActiveTrack();
+            if (!track) return;
+
+            if (res == 1 && hasClicked) {
+                if (clickedM >= 0 && clickedM < static_cast<int>(track->measures.size())) {
+                    auto& meas = track->measures[static_cast<size_t>(clickedM)];
+                    if (clickedB >= 0 && clickedB < static_cast<int>(meas.beats.size())) {
+                        if (auto* n = meas.beats[static_cast<size_t>(clickedB)].findNoteOnString(clickedS)) {
+                            n->velocityOverride = -1;
+                            if (onSongModified) onSongModified();
+                            if (onCursorMoved) onCursorMoved(cursor);
+                            repaint();
+                        }
+                    }
+                }
+                return;
+            }
+
+            // Collect target beats: active selection if present, otherwise clicked/current measure
+            std::vector<Beat*> targetBeats;
+            if (selectionActive) {
+                forEachSelectedBeat([&](Measure&, Beat& b, int, int) {
+                    if (!b.isRest && !b.notes.empty()) targetBeats.push_back(&b);
+                });
+            } else {
+                int mIdx = std::clamp(clickedM, 0, std::max(0, static_cast<int>(track->measures.size()) - 1));
+                if (mIdx >= 0 && mIdx < static_cast<int>(track->measures.size())) {
+                    for (auto& b : track->measures[static_cast<size_t>(mIdx)].beats)
+                        if (!b.isRest && !b.notes.empty()) targetBeats.push_back(&b);
+                }
+            }
+            if (targetBeats.empty()) return;
+
+            if (res == 2 || res == 3) {
+                int loV = (res == 2) ? 48 : 118;
+                int hiV = (res == 2) ? 118 : 48;
+                int cnt = static_cast<int>(targetBeats.size());
+                for (int i = 0; i < cnt; ++i) {
+                    float t = (cnt > 1) ? (static_cast<float>(i) / static_cast<float>(cnt - 1)) : 1.0f;
+                    int v = std::clamp(static_cast<int>(std::round(loV + (hiV - loV) * t)), 1, 127);
+                    for (auto& n : targetBeats[static_cast<size_t>(i)]->notes)
+                        if (!n.isTied) n.velocityOverride = v;
+                }
+            } else if (res >= 4 && res <= 7) {
+                int flatV = (res == 4) ? 55 : ((res == 5) ? 90 : ((res == 6) ? 115 : 127));
+                for (auto* b : targetBeats)
+                    for (auto& n : b->notes)
+                        if (!n.isTied) n.velocityOverride = flatV;
+            } else if (res == 8) {
+                for (auto* b : targetBeats)
+                    for (auto& n : b->notes)
+                        n.velocityOverride = -1;
+            }
+
+            if (onSongModified) onSongModified();
+            if (onCursorMoved) onCursorMoved(cursor);
+            repaint();
+        });
 }
 
 void TabScoreComponent::paint(juce::Graphics& g) {
@@ -1240,8 +1830,11 @@ int TabScoreComponent::getSelectedBeatCount() const {
     int count = 0;
     for (int m = s.measureIndex; m <= e.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
         const auto& meas = tr->measures[static_cast<size_t>(m)];
+        if (meas.beats.empty()) continue;
         int b0 = (m == s.measureIndex) ? s.beatIndex : 0;
         int b1 = (m == e.measureIndex) ? e.beatIndex : static_cast<int>(meas.beats.size()) - 1;
+        b0 = std::clamp(b0, 0, static_cast<int>(meas.beats.size()) - 1);
+        b1 = std::clamp(b1, 0, static_cast<int>(meas.beats.size()) - 1);
         count += std::max(0, b1 - b0 + 1);
     }
     return count;
@@ -1254,6 +1847,15 @@ void TabScoreComponent::getSelectedMeasureRange(int& outStartMeasure, int& outEn
     outEndMeasure = e.measureIndex;
 }
 
+void TabScoreComponent::getSelectedBeatRange(int& outStartMeasure, int& outStartBeat, int& outEndMeasure, int& outEndBeat) const {
+    BeatAddress s, e;
+    getNormalizedSelection(s, e);
+    outStartMeasure = s.measureIndex;
+    outStartBeat = s.beatIndex;
+    outEndMeasure = e.measureIndex;
+    outEndBeat = e.beatIndex;
+}
+
 void TabScoreComponent::forEachSelectedBeat(const std::function<void(Measure&, Beat&, int, int)>& fn) {
     auto* tr = getActiveTrack();
     if (!tr || tr->measures.empty()) return;
@@ -1261,10 +1863,11 @@ void TabScoreComponent::forEachSelectedBeat(const std::function<void(Measure&, B
     getNormalizedSelection(s, e);
     for (int m = s.measureIndex; m <= e.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
         auto& meas = tr->measures[static_cast<size_t>(m)];
+        if (meas.beats.empty()) continue;
         int b0 = (m == s.measureIndex) ? s.beatIndex : 0;
         int b1 = (m == e.measureIndex) ? e.beatIndex : static_cast<int>(meas.beats.size()) - 1;
-        b0 = std::clamp(b0, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
-        b1 = std::clamp(b1, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
+        b0 = std::clamp(b0, 0, static_cast<int>(meas.beats.size()) - 1);
+        b1 = std::clamp(b1, 0, static_cast<int>(meas.beats.size()) - 1);
         for (int b = b0; b <= b1; ++b)
             fn(meas, meas.beats[static_cast<size_t>(b)], m, b);
     }
@@ -1323,15 +1926,20 @@ void TabScoreComponent::copySelection() {
     int fullMeasureCount = 0;
     for (int m = s.measureIndex; m <= e.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
         const auto& meas = tr->measures[static_cast<size_t>(m)];
-        if (meas.beats.empty()) continue;
+        ClipboardSlice slice;
+        slice.sourceTimeSigNum = meas.timeSigNumerator;
+        slice.sourceTimeSigDen = meas.timeSigDenominator;
+        if (meas.beats.empty()) {
+            slice.isFullMeasure = true;
+            fullMeasureCount++;
+            clipboardSlices.push_back(std::move(slice));
+            continue;
+        }
 
         int lastIdx = static_cast<int>(meas.beats.size()) - 1;
         int b0 = (m == s.measureIndex) ? std::clamp(s.beatIndex, 0, lastIdx) : 0;
         int b1 = (m == e.measureIndex) ? std::clamp(e.beatIndex, 0, lastIdx) : lastIdx;
 
-        ClipboardSlice slice;
-        slice.sourceTimeSigNum = meas.timeSigNumerator;
-        slice.sourceTimeSigDen = meas.timeSigDenominator;
         // Treat as full measure if all beats of the measure are selected (and selection was active or measure has 1 beat)
         slice.isFullMeasure = (b0 == 0 && b1 == lastIdx) && (selectionActive || meas.beats.size() == 1);
         for (int b = b0; b <= b1; ++b) {
@@ -1384,9 +1992,12 @@ void TabScoreComponent::copySelectionAllTracks() {
             }
             if (slice.beats.empty()) {
                 Beat rest;
-                rest.duration = Duration::Quarter;
+                rest.duration = (slice.sourceTimeSigDen == 2) ? Duration::Half
+                              : (slice.sourceTimeSigDen == 8) ? Duration::Eighth
+                              : (slice.sourceTimeSigDen == 16) ? Duration::Sixteenth
+                              : Duration::Quarter;
                 rest.isRest = true;
-                for (int k = 0; k < slice.sourceTimeSigNum; ++k)
+                for (int k = 0; k < std::max(1, slice.sourceTimeSigNum); ++k)
                     slice.beats.push_back(rest);
             }
             bundle.slices.push_back(std::move(slice));
@@ -1886,6 +2497,11 @@ void TabScoreComponent::pasteAtCursor() {
         }
 
         auto& meas = tr->measures[static_cast<size_t>(targetM)];
+        if (slice.beats.empty() && slice.isFullMeasure) {
+            meas.beats.clear();
+            lastAddr = { targetM, 0 };
+            continue;
+        }
         if (meas.beats.empty())
             meas.normalizeToCapacity();
 
@@ -1944,14 +2560,14 @@ void TabScoreComponent::pasteAtCursor() {
     refreshLayout();
 }
 
-void TabScoreComponent::deleteSelectionOrNote() {
+void TabScoreComponent::replaceSelectionOrNoteWithRest() {
     auto* tr = getActiveTrack();
     if (!tr) return;
 
     if (selectionActive) {
         BeatAddress s, e;
         getNormalizedSelection(s, e);
-        int n = getSelectedBeatCount();
+        int replacedCount = 0;
         for (int m = s.measureIndex; m <= e.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
             auto& meas = tr->measures[static_cast<size_t>(m)];
             if (meas.beats.empty()) continue;
@@ -1959,36 +2575,91 @@ void TabScoreComponent::deleteSelectionOrNote() {
             int b0 = (m == s.measureIndex) ? std::clamp(s.beatIndex, 0, lastIdx) : 0;
             int b1 = (m == e.measureIndex) ? std::clamp(e.beatIndex, 0, lastIdx) : lastIdx;
 
-            if (b0 == 0 && b1 == lastIdx) {
-                meas.beats.clear();
-                meas.normalizeToCapacity();
-            } else {
-                for (int b = b0; b <= b1; ++b) {
-                    auto& beat = meas.beats[static_cast<size_t>(b)];
+            for (int b = b0; b <= b1; ++b) {
+                auto& beat = meas.beats[static_cast<size_t>(b)];
+                if (!beat.isRest || !beat.notes.empty() || beat.downstroke || beat.upstroke
+                    || beat.chordName.isNotEmpty() || !beat.chordDiagramFrets.empty()) {
                     beat.notes.clear();
                     beat.isRest = true;
                     beat.downstroke = false;
                     beat.upstroke = false;
                     beat.chordName.clear();
-                beat.chordDiagramFrets.clear();
+                    beat.chordDiagramFrets.clear();
+                    replacedCount++;
                 }
             }
         }
         selectionActive = false;
         clampCursor();
-        if (onSongModified) onSongModified();
+        if (replacedCount > 0) {
+            if (onSongModified) onSongModified();
+            if (onStatusHint)
+                onStatusHint(juce::String(replacedCount)
+                    + i18n::tr(" selected beat(s) replaced with rest.", " seçili vuruş es ile değiştirildi."));
+        }
         if (onCursorMoved) onCursorMoved(cursor);
-        if (onStatusHint) onStatusHint(juce::String(n) + i18n::tr(" selected beat(s) cleared.", " seçili vuruş temizlendi."));
         refreshLayout();
     } else {
         clearNoteAtCursor();
     }
 }
 
+void TabScoreComponent::deleteSelectionOrBeatCompletely() {
+    auto* tr = getActiveTrack();
+    if (!tr || tr->measures.empty()) return;
+
+    if (selectionActive) {
+        BeatAddress s, e;
+        getNormalizedSelection(s, e);
+        int removedCount = 0;
+        for (int m = s.measureIndex; m <= e.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
+            auto& meas = tr->measures[static_cast<size_t>(m)];
+            if (meas.beats.empty()) continue;
+            int lastIdx = static_cast<int>(meas.beats.size()) - 1;
+            int b0 = (m == s.measureIndex) ? std::clamp(s.beatIndex, 0, lastIdx) : 0;
+            int b1 = (m == e.measureIndex) ? std::clamp(e.beatIndex, 0, lastIdx) : lastIdx;
+            if (b0 <= b1) {
+                removedCount += (b1 - b0 + 1);
+                meas.beats.erase(meas.beats.begin() + b0, meas.beats.begin() + b1 + 1);
+            }
+        }
+        cursor.measureIndex = s.measureIndex;
+        cursor.beatIndex = s.beatIndex;
+        selectionActive = false;
+        clampCursor();
+        if (removedCount > 0) {
+            if (onSongModified) onSongModified();
+            if (onStatusHint)
+                onStatusHint(juce::String(removedCount)
+                    + i18n::tr(" beat(s)/rest(s) deleted completely.", " vuruş/es tamamen silindi."));
+        }
+        if (onCursorMoved) onCursorMoved(cursor);
+        refreshLayout();
+        return;
+    }
+
+    if (cursor.measureIndex < 0 || cursor.measureIndex >= static_cast<int>(tr->measures.size()))
+        return;
+    auto& meas = tr->measures[static_cast<size_t>(cursor.measureIndex)];
+    if (meas.beats.empty())
+        return;
+
+    int delIdx = std::clamp(cursor.beatIndex, 0, static_cast<int>(meas.beats.size()) - 1);
+    meas.beats.erase(meas.beats.begin() + delIdx);
+    clampCursor();
+    if (onSongModified) onSongModified();
+    if (onCursorMoved) onCursorMoved(cursor);
+    if (onStatusHint)
+        onStatusHint(i18n::tr("Beat / rest deleted completely.", "Vuruş / es tamamen silindi."));
+    refreshLayout();
+}
+
 void TabScoreComponent::duplicateCurrentBeat() {
     auto* tr = getActiveTrack();
+    if (!tr || !song || cursor.measureIndex < 0 || cursor.measureIndex >= static_cast<int>(tr->measures.size())) return;
+    if (tr->measures[static_cast<size_t>(cursor.measureIndex)].beats.empty()) return;
     auto* curBeat = getCursorBeat();
-    if (!tr || !curBeat || !song) return;
+    if (!curBeat) return;
 
     Beat copy = *curBeat;
     const double copyLenQ = copy.getQuarterLength();
@@ -2002,8 +2673,6 @@ void TabScoreComponent::duplicateCurrentBeat() {
     // wide enough to hold `copy` without ever overwriting an existing note!
     for (int m = cursor.measureIndex; m < static_cast<int>(tr->measures.size()) && !placed; ++m) {
         auto& dstMeas = tr->measures[static_cast<size_t>(m)];
-        if (dstMeas.beats.empty())
-            dstMeas.normalizeToCapacity();
 
         int startB = (m == cursor.measureIndex) ? (cursor.beatIndex + 1) : 0;
         double prefixQ = 0.0;
@@ -2032,6 +2701,14 @@ void TabScoreComponent::duplicateCurrentBeat() {
                 }
             }
             prefixQ += bLen;
+        }
+
+        // If rests were deleted with Delete and free capacity remains at the end of dstMeas, append cleanly!
+        if (!placed && prefixQ + copyLenQ <= measCapQ + kCapEps) {
+            dstMeas.beats.push_back(copy);
+            cursor.measureIndex = m;
+            cursor.beatIndex = static_cast<int>(dstMeas.beats.size()) - 1;
+            placed = true;
         }
     }
 
@@ -2312,7 +2989,8 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
     m.addItem(15, i18n::tr("Select Entire Measure\tDouble-Click", "Tüm Ölçüyü Seç\tÇift Tık"));
     m.addSeparator();
     m.addItem(5,  i18n::tr("Repeat Beat (Copy to Next)\tC", "Vuruşu Tekrarla (Sonrakine Kopyala)\tC"));
-    m.addItem(6,  i18n::tr("Clear Selection / Delete Note\tDel", "Seçimi Temizle / Notayı Sil\tDel"));
+    m.addItem(6,  i18n::tr("Replace Note(s) with Rest\tBackspace", "Notayı Es ile Değiştir\tBackspace"));
+    m.addItem(10, i18n::tr("Delete Beat(s) & Rests Completely\tDel", "Nota / Esleri Tamamen Sil\tDel"));
     m.addSeparator();
     m.addItem(7,  i18n::tr("Downstrum (Low -> High)\tD", "Downstrum (Kalın -> İnce)\tD"));
     m.addItem(8,  i18n::tr("Upstrum (High -> Low)\tU", "Upstrum (İnce -> Kalın)\tU"));
@@ -2334,10 +3012,12 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
     m.addItem(18, i18n::tr("Transpose +1 Octave\tAlt+Shift+Up", "1 Oktav Yukarı Taşı\tAlt+Shift+Yukarı"));
     m.addItem(19, i18n::tr("Transpose -1 Octave\tAlt+Shift+Down", "1 Oktav Aşağı Taşı\tAlt+Shift+Aşağı"));
     m.addItem(20, i18n::tr("Humanize Selection / Measures...\tCtrl+Shift+H", "Seçili Ölçüleri İnsanlaştır (Humanize)...\tCtrl+Shift+H"));
+    m.addItem(23, i18n::tr("Swing Feel / Groove (Notes / Measures)...\tCtrl+Shift+W", "Swing / Groove Uygula (Nota / Ölçü)...\tCtrl+Shift+W"));
+    m.addItem(21, i18n::tr("AI Riff Generator (Guitar / Bass / Oud)...\tCtrl+Shift+R", "AI Riff Üretici (Gitar / Bas / Ud)...\tCtrl+Shift+R"));
+    m.addItem(22, i18n::tr("AI Strum & Chord Progression...\tCtrl+Shift+T", "AI Strum & Akor Yürüyüşü...\tCtrl+Shift+T"));
     m.addItem(14, i18n::tr("Fill with AI...\tCtrl+Shift+G", "AI ile Doldur...\tCtrl+Shift+G"));
     m.addSeparator();
     m.addItem(9,  i18n::tr("Insert Beat\tInsert", "Vuruş Ekle\tInsert"));
-    m.addItem(10, i18n::tr("Delete Beat\tCtrl+Backspace", "Vuruşu Sil\tCtrl+Backspace"));
     m.addItem(11, i18n::tr("Insert Measure Before\tCtrl+Insert", "Öncesine Ölçü Ekle\tCtrl+Insert"));
     m.addItem(12, i18n::tr("Delete Current Measure\tCtrl+Shift+X", "Mevcut Ölçüyü Tamamen Sil\tCtrl+Shift+X"));
 
@@ -2349,22 +3029,13 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
                 case 3: pasteAtCursor(); break;
                 case 4: selectAll(); break;
                 case 5: duplicateCurrentBeat(); break;
-                case 6: deleteSelectionOrNote(); break;
+                case 6: replaceSelectionOrNoteWithRest(); break;
                 case 7: toggleDownstrumAtCursor(); break;
                 case 8: toggleUpstrumAtCursor(); break;
                 case 9: insertBeatAfterCursor(); break;
-                case 10: deleteBeatAtCursor(); break;
+                case 10: deleteSelectionOrBeatCompletely(); break;
                 case 11:
-                    if (song) {
-                        int num = 4, den = 4;
-                        if (auto* tr = getActiveTrack(); tr && cursor.measureIndex < static_cast<int>(tr->measures.size())) {
-                            num = tr->measures[static_cast<size_t>(cursor.measureIndex)].timeSigNumerator;
-                            den = tr->measures[static_cast<size_t>(cursor.measureIndex)].timeSigDenominator;
-                        }
-                        song->insertMeasureAt(cursor.measureIndex, num, den);
-                        if (onSongModified) onSongModified();
-                        refreshLayout();
-                    }
+                    insertMeasureBeforeCursor();
                     break;
                 case 12:
                     deleteCurrentMeasure();
@@ -2393,6 +3064,15 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
                 case 20:
                     if (onRequestHumanizeDialog) onRequestHumanizeDialog();
                     break;
+                case 23:
+                    if (onRequestSwingDialog) onRequestSwingDialog();
+                    break;
+                case 21:
+                    if (onRequestAiRiff) onRequestAiRiff();
+                    break;
+                case 22:
+                    if (onRequestAiStrum) onRequestAiStrum();
+                    break;
                 case 101: setStrumDurationAtCursor(128); break;
                 case 102: setStrumDurationAtCursor(64);  break;
                 case 103: setStrumDurationAtCursor(32);  break;
@@ -2404,10 +3084,159 @@ void TabScoreComponent::showContextMenu(juce::Point<int> screenPos) {
         });
 }
 
+void TabScoreComponent::mouseMove(const juce::MouseEvent& e) {
+    if (isDraggingVelocity) return;
+    VelocityStemHit hit;
+    if (hitTestVelocityStem(static_cast<float>(e.x), static_cast<float>(e.y), hit, 13.0f)) {
+        bool changed = !hasHoveredVel || hoveredVelM != hit.measureIndex
+                       || hoveredVelB != hit.beatIndex || hoveredVelStr != hit.stringIndex;
+        hasHoveredVel = true;
+        hoveredVelM = hit.measureIndex;
+        hoveredVelB = hit.beatIndex;
+        hoveredVelStr = hit.stringIndex;
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+        if (changed) repaint();
+    } else if (hasHoveredVel) {
+        hasHoveredVel = false;
+        hoveredVelM = hoveredVelB = hoveredVelStr = -1;
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        repaint();
+    } else if (findVelocityLaneSystemAt(static_cast<float>(e.x), static_cast<float>(e.y)) >= 0) {
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    } else {
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+    }
+}
+
+void TabScoreComponent::mouseExit(const juce::MouseEvent&) {
+    if (hasHoveredVel && !isDraggingVelocity) {
+        hasHoveredVel = false;
+        hoveredVelM = hoveredVelB = hoveredVelStr = -1;
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
 void TabScoreComponent::mouseDown(const juce::MouseEvent& e) {
     grabKeyboardFocus();
     const float mx = static_cast<float>(e.x);
     const float my = static_cast<float>(e.y);
+
+    // Check inline Velocity Lane interaction first!
+    int velSys = findVelocityLaneSystemAt(mx, my);
+    if (velSys >= 0) {
+        VelocityStemHit hit;
+        bool hasStem = hitTestVelocityStem(mx, my, hit, 18.0f);
+        if (e.mods.isRightButtonDown()) {
+            showVelocityLaneContextMenu(velSys, hasStem ? &hit : nullptr, e.getScreenPosition());
+            return;
+        }
+
+        // Group Velocity Mode: when notes are selected (e.g. Ctrl+A or beat range) and user drags inside the selection,
+        // adjust ALL selected notes' velocities simultaneously (preserving relative dynamics)!
+        // Hold Alt while dragging to brush individual notes instead.
+        bool clickInSelectedArea = false;
+        if (selectionActive && !e.mods.isAltDown()) {
+            if (hasStem && isBeatSelected(hit.measureIndex, hit.beatIndex)) {
+                clickInSelectedArea = true;
+            } else {
+                const auto& sys = systems[static_cast<size_t>(velSys)];
+                for (int m = sys.startMeasure; m < sys.endMeasure && m < static_cast<int>(measureLayouts.size()); ++m) {
+                    const auto& ml = measureLayouts[static_cast<size_t>(m)];
+                    for (const auto& br : ml.beats) {
+                        if (mx >= br.x && mx <= br.x + br.width && isBeatSelected(m, br.beatIndex)) {
+                            clickInSelectedArea = true;
+                            break;
+                        }
+                    }
+                    if (clickInSelectedArea) break;
+                }
+            }
+        }
+
+        if (clickInSelectedArea) {
+            velDragGroupEntries.clear();
+            forEachSelectedBeat([&](Measure&, Beat& b, int mIdx, int bIdx) {
+                if (b.isRest) return;
+                for (const auto& n : b.notes) {
+                    if (!n.isTied)
+                        velDragGroupEntries.push_back({ mIdx, bIdx, n.stringIndex, std::clamp(n.computeVelocity(), 1, 127) });
+                }
+            });
+            if (!velDragGroupEntries.empty()) {
+                int anchorVel = velocityFromLaneY(my, systems[static_cast<size_t>(velSys)]);
+                isDraggingVelocity = true;
+                velDragGroupMode = true;
+                velDragLockedSingle = false;
+                velDragDirty = false;
+                velDragSystemIdx = velSys;
+                velDragGroupAnchorVel = anchorVel;
+                velDragGroupDelta = 0;
+                velDragLastX = mx;
+                velDragLastVel = anchorVel;
+                if (hasStem && isBeatSelected(hit.measureIndex, hit.beatIndex)) {
+                    velDragM = hit.measureIndex;
+                    velDragB = hit.beatIndex;
+                    velDragStr = hit.stringIndex;
+                } else {
+                    velDragM = velDragGroupEntries.front().measureIndex;
+                    velDragB = velDragGroupEntries.front().beatIndex;
+                    velDragStr = velDragGroupEntries.front().stringIndex;
+                }
+                hasHoveredVel = true;
+                hoveredVelM = velDragM;
+                hoveredVelB = velDragB;
+                hoveredVelStr = velDragStr;
+                if (onStatusHint) {
+                    onStatusHint(i18n::tr("Group Velocity (", "Toplu Velocity (")
+                                 + juce::String(velDragGroupEntries.size())
+                                 + i18n::tr(" selected notes): Drag up/down to raise or lower all together • Alt+Drag: brush individual notes",
+                                            " seçili nota): Yukarı/aşağı sürükleyerek hepsini birlikte artır/kıs • Alt+Sürükle: tek tek boya"));
+                }
+                repaint();
+                return;
+            }
+        }
+
+        if (hasStem) {
+            auto* tr = getActiveTrack();
+            if (tr && hit.measureIndex >= 0 && hit.measureIndex < static_cast<int>(tr->measures.size())) {
+                auto& meas = tr->measures[static_cast<size_t>(hit.measureIndex)];
+                if (hit.beatIndex >= 0 && hit.beatIndex < static_cast<int>(meas.beats.size())) {
+                    if (auto* note = meas.beats[static_cast<size_t>(hit.beatIndex)].findNoteOnString(hit.stringIndex)) {
+                        int newVel = velocityFromLaneY(my, systems[static_cast<size_t>(velSys)]);
+                        note->velocityOverride = newVel;
+                        isDraggingVelocity = true;
+                        velDragGroupMode = false;
+                        velDragGroupEntries.clear();
+                        velDragLockedSingle = e.mods.isShiftDown();
+                        velDragDirty = true;
+                        velDragSystemIdx = velSys;
+                        velDragM = hit.measureIndex;
+                        velDragB = hit.beatIndex;
+                        velDragStr = hit.stringIndex;
+                        velDragLastX = mx;
+                        velDragLastVel = newVel;
+                        hasHoveredVel = true;
+                        hoveredVelM = hit.measureIndex;
+                        hoveredVelB = hit.beatIndex;
+                        hoveredVelStr = hit.stringIndex;
+                        cursor.measureIndex = hit.measureIndex;
+                        cursor.beatIndex = hit.beatIndex;
+                        cursor.stringIndex = hit.stringIndex;
+                        if (onStatusHint) {
+                            onStatusHint(i18n::tr("Velocity: ", "Velocity: ") + juce::String(newVel)
+                                         + i18n::tr("  (Drag horizontally to brush notes • Shift: lock single note • Double-click: reset)",
+                                                    "  (Yatay sürükle: çoklu boya • Shift: tek nota kilitle • Çift tık: sıfırla)"));
+                        }
+                        repaint();
+                        return;
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     // Clicking the per-measure Time Signature badge (or printed time-sig at start of a measure) opens the selector!
     if (const auto* tr = getActiveTrack()) {
@@ -2489,6 +3318,106 @@ void TabScoreComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void TabScoreComponent::mouseDrag(const juce::MouseEvent& e) {
+    if (isDraggingVelocity) {
+        auto* tr = getActiveTrack();
+        if (!tr || velDragSystemIdx < 0 || velDragSystemIdx >= static_cast<int>(systems.size()))
+            return;
+
+        const float mx = static_cast<float>(e.x);
+        const float my = static_cast<float>(e.y);
+        int newVel = velocityFromLaneY(my, systems[static_cast<size_t>(velDragSystemIdx)]);
+
+        if (velDragGroupMode && !velDragGroupEntries.empty()) {
+            int delta = newVel - velDragGroupAnchorVel;
+            velDragGroupDelta = delta;
+            int sumVel = 0;
+            for (const auto& ge : velDragGroupEntries) {
+                int targetV = std::clamp(ge.initialVelocity + delta, 1, 127);
+                sumVel += targetV;
+                if (ge.measureIndex >= 0 && ge.measureIndex < static_cast<int>(tr->measures.size())) {
+                    auto& meas = tr->measures[static_cast<size_t>(ge.measureIndex)];
+                    if (ge.beatIndex >= 0 && ge.beatIndex < static_cast<int>(meas.beats.size())) {
+                        if (auto* n = meas.beats[static_cast<size_t>(ge.beatIndex)].findNoteOnString(ge.stringIndex))
+                            n->velocityOverride = targetV;
+                    }
+                }
+            }
+            if (delta != 0) velDragDirty = true;
+            int avgVel = sumVel / std::max(1, static_cast<int>(velDragGroupEntries.size()));
+            if (onStatusHint) {
+                juce::String sign = (delta >= 0) ? "+" : "";
+                onStatusHint(i18n::tr("Group Velocity: ", "Toplu Velocity: ") + sign + juce::String(delta)
+                             + " vel  (" + juce::String(velDragGroupEntries.size())
+                             + i18n::tr(" notes, Avg ", " nota, Ort ") + juce::String(avgVel) + ")");
+            }
+            repaint();
+            return;
+        }
+
+        bool lockSingle = velDragLockedSingle || e.mods.isShiftDown();
+
+        if (lockSingle) {
+            if (velDragM >= 0 && velDragM < static_cast<int>(tr->measures.size())) {
+                auto& meas = tr->measures[static_cast<size_t>(velDragM)];
+                if (velDragB >= 0 && velDragB < static_cast<int>(meas.beats.size())) {
+                    if (auto* n = meas.beats[static_cast<size_t>(velDragB)].findNoteOnString(velDragStr)) {
+                        n->velocityOverride = newVel;
+                        velDragDirty = true;
+                    }
+                }
+            }
+        } else {
+            // Smooth DAW Velocity Brush: linearly interpolates across all stems swept between velDragLastX and mx!
+            auto stems = collectSystemVelocityStems(velDragSystemIdx);
+            float xLo = std::min(velDragLastX, mx) - 4.0f * zoom;
+            float xHi = std::max(velDragLastX, mx) + 4.0f * zoom;
+            float dx = mx - velDragLastX;
+            bool touchedAny = false;
+            for (const auto& s : stems) {
+                if (s.x >= xLo && s.x <= xHi) {
+                    float t = (std::abs(dx) > 1.5f) ? std::clamp((s.x - velDragLastX) / dx, 0.0f, 1.0f) : 1.0f;
+                    int interpVel = std::clamp(static_cast<int>(std::round(velDragLastVel + (newVel - velDragLastVel) * t)), 1, 127);
+                    if (s.measureIndex >= 0 && s.measureIndex < static_cast<int>(tr->measures.size())) {
+                        auto& meas = tr->measures[static_cast<size_t>(s.measureIndex)];
+                        if (s.beatIndex >= 0 && s.beatIndex < static_cast<int>(meas.beats.size())) {
+                            if (auto* n = meas.beats[static_cast<size_t>(s.beatIndex)].findNoteOnString(s.stringIndex)) {
+                                n->velocityOverride = interpVel;
+                                velDragDirty = true;
+                                touchedAny = true;
+                                velDragM = s.measureIndex;
+                                velDragB = s.beatIndex;
+                                velDragStr = s.stringIndex;
+                                hoveredVelM = s.measureIndex;
+                                hoveredVelB = s.beatIndex;
+                                hoveredVelStr = s.stringIndex;
+                            }
+                        }
+                    }
+                }
+            }
+            // If dragging vertically right on the active note without crossing another stem
+            if (!touchedAny && velDragM >= 0 && velDragM < static_cast<int>(tr->measures.size())) {
+                auto& meas = tr->measures[static_cast<size_t>(velDragM)];
+                if (velDragB >= 0 && velDragB < static_cast<int>(meas.beats.size())) {
+                    if (auto* n = meas.beats[static_cast<size_t>(velDragB)].findNoteOnString(velDragStr)) {
+                        n->velocityOverride = newVel;
+                        velDragDirty = true;
+                    }
+                }
+            }
+        }
+
+        velDragLastX = mx;
+        velDragLastVel = newVel;
+        if (onStatusHint) {
+            onStatusHint(i18n::tr("Velocity: ", "Velocity: ") + juce::String(newVel)
+                         + i18n::tr("  (Drag horizontally to brush notes • Shift: lock single note)",
+                                    "  (Yatay sürükle: çoklu boya • Shift: tek nota kilitle)"));
+        }
+        repaint();
+        return;
+    }
+
     if (!isMouseDraggingSelection) return;
     int hitM = 0, hitB = 0, hitS = 0;
     if (!hitTestPoint(static_cast<float>(e.x), static_cast<float>(e.y), hitM, hitB, hitS))
@@ -2506,15 +3435,83 @@ void TabScoreComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void TabScoreComponent::mouseUp(const juce::MouseEvent&) {
+    if (isDraggingVelocity) {
+        isDraggingVelocity = false;
+        velDragGroupMode = false;
+        velDragLockedSingle = false;
+        velDragGroupEntries.clear();
+        velDragGroupDelta = 0;
+        if (velDragDirty) {
+            velDragDirty = false;
+            if (onSongModified) onSongModified();
+            if (onCursorMoved) onCursorMoved(cursor);
+            // Audition final adjusted note live through track's VST so user hears the exact new velocity!
+            if (const auto* tr = getActiveTrack()) {
+                if (velDragM >= 0 && velDragM < static_cast<int>(tr->measures.size())) {
+                    const auto& meas = tr->measures[static_cast<size_t>(velDragM)];
+                    if (velDragB >= 0 && velDragB < static_cast<int>(meas.beats.size())) {
+                        if (const auto* n = meas.beats[static_cast<size_t>(velDragB)].findNoteOnString(velDragStr)) {
+                            if (onAuditionNote)
+                                onAuditionNote(cursor.trackIndex, *n);
+                        }
+                    }
+                }
+            }
+        }
+        repaint();
+        return;
+    }
+
     if (isMouseDraggingSelection) {
         isMouseDraggingSelection = false;
         if (selectionActive && selectionAnchor == selectionEnd)
             selectionActive = false;
         repaint();
+        if (onCursorMoved) onCursorMoved(cursor);
     }
 }
 
 void TabScoreComponent::mouseDoubleClick(const juce::MouseEvent& e) {
+    VelocityStemHit hit;
+    if (hitTestVelocityStem(static_cast<float>(e.x), static_cast<float>(e.y), hit, 14.0f)) {
+        if (auto* tr = getActiveTrack()) {
+            if (selectionActive && isBeatSelected(hit.measureIndex, hit.beatIndex)) {
+                int resetCount = 0;
+                forEachSelectedBeat([&](Measure&, Beat& b, int, int) {
+                    if (b.isRest) return;
+                    for (auto& n : b.notes) {
+                        n.velocityOverride = -1;
+                        ++resetCount;
+                    }
+                });
+                if (resetCount > 0) {
+                    if (onSongModified) onSongModified();
+                    if (onCursorMoved) onCursorMoved(cursor);
+                    if (onStatusHint)
+                        onStatusHint(i18n::tr("Velocity reset to default for ", "Velocity varsayılana sıfırlandı: ")
+                                     + juce::String(resetCount) + i18n::tr(" selected notes.", " seçili nota."));
+                    repaint();
+                    return;
+                }
+            }
+            if (hit.measureIndex >= 0 && hit.measureIndex < static_cast<int>(tr->measures.size())) {
+                auto& meas = tr->measures[static_cast<size_t>(hit.measureIndex)];
+                if (hit.beatIndex >= 0 && hit.beatIndex < static_cast<int>(meas.beats.size())) {
+                    if (auto* n = meas.beats[static_cast<size_t>(hit.beatIndex)].findNoteOnString(hit.stringIndex)) {
+                        n->velocityOverride = -1;
+                        if (onSongModified) onSongModified();
+                        if (onCursorMoved) onCursorMoved(cursor);
+                        if (onStatusHint)
+                            onStatusHint(i18n::tr("Note velocity reset to default dynamic.",
+                                                  "Nota velocity değeri varsayılan dinamiğe sıfırlandı."));
+                        repaint();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     int hitM = 0, hitB = 0, hitS = 0;
     if (hitTestPoint(static_cast<float>(e.x), static_cast<float>(e.y), hitM, hitB, hitS)) {
         cursor.measureIndex = hitM;
@@ -2525,7 +3522,8 @@ void TabScoreComponent::mouseDoubleClick(const juce::MouseEvent& e) {
 
 void TabScoreComponent::setFretAtCursor(int fret, bool advanceAfter) {
     auto* tr = getActiveTrack();
-    auto* beat = getCursorBeat();
+    bool wasEmpty = false;
+    auto* beat = getOrCreateCursorBeat(wasEmpty);
     if (!tr || !beat) return;
 
     int maxVal = tr->isPercussion ? 87 : tr->fretCount;
@@ -2540,7 +3538,10 @@ void TabScoreComponent::setFretAtCursor(int fret, bool advanceAfter) {
         onCursorMoved(cursor);
 
     if (advanceAfter) {
+        if (wasEmpty) refreshLayout();
         keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
+    } else if (wasEmpty) {
+        refreshLayout();
     } else {
         repaint();
     }
@@ -2548,7 +3549,8 @@ void TabScoreComponent::setFretAtCursor(int fret, bool advanceAfter) {
 
 void TabScoreComponent::toggleDrumHitAtCursor(int preferredLane, int gmMidiNote) {
     auto* tr = getActiveTrack();
-    auto* beat = getCursorBeat();
+    bool wasEmpty = false;
+    auto* beat = getOrCreateCursorBeat(wasEmpty);
     if (!tr || !beat || !tr->isPercussion) return;
 
     int numLanes = std::max(1, tr->getStringCount());
@@ -2588,27 +3590,62 @@ void TabScoreComponent::toggleDrumHitAtCursor(int preferredLane, int gmMidiNote)
         onSongModified();
     if (onCursorMoved)
         onCursorMoved(cursor);
-    repaint();
+    if (wasEmpty) refreshLayout();
+    else repaint();
 }
 
 void TabScoreComponent::clearNoteAtCursor() {
-    auto* beat = getCursorBeat();
-    if (!beat) return;
-    beat->removeNoteOnString(cursor.stringIndex);
-    if (beat->notes.empty())
-        beat->isRest = true;
-    if (onSongModified) onSongModified();
-    if (onCursorMoved) onCursorMoved(cursor);
-    repaint();
+    auto* tr = getActiveTrack();
+    if (!tr || cursor.measureIndex < 0 || cursor.measureIndex >= static_cast<int>(tr->measures.size()))
+        return;
+    auto& meas = tr->measures[static_cast<size_t>(cursor.measureIndex)];
+    if (meas.beats.empty())
+        return;
+
+    int bIdx = std::clamp(cursor.beatIndex, 0, static_cast<int>(meas.beats.size()) - 1);
+    auto& beat = meas.beats[static_cast<size_t>(bIdx)];
+
+    bool changed = false;
+    if (beat.findNoteOnString(cursor.stringIndex) != nullptr) {
+        beat.removeNoteOnString(cursor.stringIndex);
+        changed = true;
+    } else if (!beat.notes.empty()) {
+        // Cursor is on an empty string of a chord/beat that has notes elsewhere -> replace whole beat with rest
+        beat.notes.clear();
+        changed = true;
+    }
+
+    if (beat.notes.empty() && (!beat.isRest || beat.downstroke || beat.upstroke
+                               || beat.chordName.isNotEmpty() || !beat.chordDiagramFrets.empty())) {
+        beat.isRest = true;
+        beat.downstroke = false;
+        beat.upstroke = false;
+        beat.chordName.clear();
+        beat.chordDiagramFrets.clear();
+        changed = true;
+    }
+
+    if (changed) {
+        if (onSongModified) onSongModified();
+        if (onCursorMoved) onCursorMoved(cursor);
+        if (onStatusHint && beat.isRest)
+            onStatusHint(i18n::tr("Note replaced with rest.", "Nota es ile değiştirildi."));
+        repaint();
+    }
 }
 
 void TabScoreComponent::toggleRestAtCursor() {
     if (selectionActive) {
         bool anyChanged = false;
         forEachSelectedBeat([&](Measure&, Beat& b, int, int) {
-            if (!b.isRest || !b.notes.empty()) {
+            if (!b.isRest || !b.notes.empty() || b.downstroke || b.upstroke
+                || b.chordName.isNotEmpty() || !b.chordDiagramFrets.empty()) {
                 b.isRest = true;
                 b.notes.clear();
+                b.downstroke = false;
+                b.upstroke = false;
+                b.chordName.clear();
+                b.chordDiagramFrets.clear();
                 anyChanged = true;
             }
         });
@@ -2620,13 +3657,21 @@ void TabScoreComponent::toggleRestAtCursor() {
         return;
     }
 
-    auto* beat = getCursorBeat();
+    bool wasEmpty = false;
+    auto* beat = getOrCreateCursorBeat(wasEmpty);
     if (!beat) return;
-    beat->isRest = !beat->isRest;
-    if (beat->isRest) beat->notes.clear();
+    if (!wasEmpty && beat->isRest && beat->notes.empty())
+        return; // Already a rest: never flip to an invalid empty non-rest beat!
+    beat->isRest = true;
+    beat->notes.clear();
+    beat->downstroke = false;
+    beat->upstroke = false;
+    beat->chordName.clear();
+    beat->chordDiagramFrets.clear();
     if (onSongModified) onSongModified();
     if (onCursorMoved) onCursorMoved(cursor);
-    repaint();
+    if (wasEmpty) refreshLayout();
+    else repaint();
 }
 
 void TabScoreComponent::setDurationAtCursor(Duration d) {
@@ -2640,10 +3685,11 @@ void TabScoreComponent::setDurationAtCursor(Duration d) {
         getNormalizedSelection(s, e);
         for (int m = std::min(e.measureIndex, static_cast<int>(tr->measures.size()) - 1); m >= s.measureIndex; --m) {
             auto& meas = tr->measures[static_cast<size_t>(m)];
+            if (meas.beats.empty()) continue;
             int b0 = (m == s.measureIndex) ? s.beatIndex : 0;
             int b1 = (m == e.measureIndex) ? e.beatIndex : static_cast<int>(meas.beats.size()) - 1;
-            b0 = std::clamp(b0, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
-            b1 = std::clamp(b1, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
+            b0 = std::clamp(b0, 0, static_cast<int>(meas.beats.size()) - 1);
+            b1 = std::clamp(b1, 0, static_cast<int>(meas.beats.size()) - 1);
             for (int b = b1; b >= b0; --b) {
                 const auto& cur = meas.beats[static_cast<size_t>(b)];
                 if (trySetBeatTiming(meas, b, d, cur.isDotted, cur.tupletNumerator, cur.tupletDenominator, rejectReason))
@@ -2692,10 +3738,11 @@ void TabScoreComponent::stepDurationAtCursor(int delta) {
         getNormalizedSelection(s, e);
         for (int m = std::min(e.measureIndex, static_cast<int>(tr->measures.size()) - 1); m >= s.measureIndex; --m) {
             auto& meas = tr->measures[static_cast<size_t>(m)];
+            if (meas.beats.empty()) continue;
             int b0 = (m == s.measureIndex) ? s.beatIndex : 0;
             int b1 = (m == e.measureIndex) ? e.beatIndex : static_cast<int>(meas.beats.size()) - 1;
-            b0 = std::clamp(b0, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
-            b1 = std::clamp(b1, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
+            b0 = std::clamp(b0, 0, static_cast<int>(meas.beats.size()) - 1);
+            b1 = std::clamp(b1, 0, static_cast<int>(meas.beats.size()) - 1);
             for (int b = b1; b >= b0; --b) {
                 const auto& cur = meas.beats[static_cast<size_t>(b)];
                 Duration target = nextDuration(cur.duration);
@@ -2736,10 +3783,11 @@ void TabScoreComponent::toggleDottedAtCursor() {
         getNormalizedSelection(s, e);
         for (int m = std::min(e.measureIndex, static_cast<int>(tr->measures.size()) - 1); m >= s.measureIndex; --m) {
             auto& meas = tr->measures[static_cast<size_t>(m)];
+            if (meas.beats.empty()) continue;
             int b0 = (m == s.measureIndex) ? s.beatIndex : 0;
             int b1 = (m == e.measureIndex) ? e.beatIndex : static_cast<int>(meas.beats.size()) - 1;
-            b0 = std::clamp(b0, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
-            b1 = std::clamp(b1, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
+            b0 = std::clamp(b0, 0, static_cast<int>(meas.beats.size()) - 1);
+            b1 = std::clamp(b1, 0, static_cast<int>(meas.beats.size()) - 1);
             for (int b = b1; b >= b0; --b) {
                 const auto& cur = meas.beats[static_cast<size_t>(b)];
                 if (trySetBeatTiming(meas, b, cur.duration, !cur.isDotted, cur.tupletNumerator, cur.tupletDenominator, rejectReason))
@@ -2781,10 +3829,11 @@ void TabScoreComponent::toggleTripletAtCursor() {
         getNormalizedSelection(s, e);
         for (int m = std::min(e.measureIndex, static_cast<int>(tr->measures.size()) - 1); m >= s.measureIndex; --m) {
             auto& meas = tr->measures[static_cast<size_t>(m)];
+            if (meas.beats.empty()) continue;
             int b0 = (m == s.measureIndex) ? s.beatIndex : 0;
             int b1 = (m == e.measureIndex) ? e.beatIndex : static_cast<int>(meas.beats.size()) - 1;
-            b0 = std::clamp(b0, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
-            b1 = std::clamp(b1, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
+            b0 = std::clamp(b0, 0, static_cast<int>(meas.beats.size()) - 1);
+            b1 = std::clamp(b1, 0, static_cast<int>(meas.beats.size()) - 1);
             for (int b = b1; b >= b0; --b) {
                 const auto& cur = meas.beats[static_cast<size_t>(b)];
                 int tn = 1, td = 1;
@@ -2884,12 +3933,12 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
             getNormalizedSelection(selStart, selEnd);
 
             std::vector<std::pair<int, int>> selCoords;
-            for (int m = selStart.measureIndex; m <= selEnd.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
+            for (int m = std::max(0, selStart.measureIndex); m <= selEnd.measureIndex && m < static_cast<int>(tr->measures.size()); ++m) {
                 const auto& meas = tr->measures[static_cast<size_t>(m)];
-                int b0 = (m == selStart.measureIndex) ? selStart.beatIndex : 0;
-                int b1 = (m == selEnd.measureIndex) ? selEnd.beatIndex : static_cast<int>(meas.beats.size()) - 1;
-                b0 = std::clamp(b0, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
-                b1 = std::clamp(b1, 0, std::max(0, static_cast<int>(meas.beats.size()) - 1));
+                if (meas.beats.empty()) continue;
+                int lastIdx = static_cast<int>(meas.beats.size()) - 1;
+                int b0 = (m == selStart.measureIndex) ? std::clamp(selStart.beatIndex, 0, lastIdx) : 0;
+                int b1 = (m == selEnd.measureIndex) ? std::clamp(selEnd.beatIndex, 0, lastIdx) : lastIdx;
                 for (int b = b0; b <= b1; ++b)
                     selCoords.emplace_back(m, b);
             }
@@ -2956,21 +4005,21 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
         }
 
         // Single-cursor smart L key
-        auto* beat = getCursorBeat();
-        if (!beat) return;
-        if (auto* existing = beat->findNoteOnString(cursor.stringIndex)) {
-            if (existing->isTied) {
-                existing->isTied = false;
-                if (onStatusHint)
-                    onStatusHint(i18n::tr("Tie removed.", "Nota bağı (Tie) kaldırıldı."));
-                if (onSongModified) onSongModified();
-                if (onCursorMoved) onCursorMoved(cursor);
-                repaint();
-                return;
+        if (auto* beat = getCursorBeat()) {
+            if (auto* existing = beat->findNoteOnString(cursor.stringIndex)) {
+                if (existing->isTied) {
+                    existing->isTied = false;
+                    if (onStatusHint)
+                        onStatusHint(i18n::tr("Tie removed.", "Nota bağı (Tie) kaldırıldı."));
+                    if (onSongModified) onSongModified();
+                    if (onCursorMoved) onCursorMoved(cursor);
+                    repaint();
+                    return;
+                }
             }
         }
 
-        // Either empty cell or untied note: find nearest previous note on this string (crossing measures) and extend to cursor!
+        // Either empty cell/measure or untied note: find nearest previous note on this string (crossing measures) and extend to cursor!
         int srcM = 0, srcB = 0, srcFret = 0;
         if (!findPreviousNoteOnString(cursor.measureIndex, cursor.beatIndex, cursor.stringIndex, srcM, srcB, srcFret)) {
             if (onStatusHint)
@@ -2979,6 +4028,8 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
             return;
         }
 
+        bool createdTarget = false;
+        getOrCreateCursorBeat(createdTarget);
         int filled = fillTieSpan(srcM, srcB, cursor.measureIndex, cursor.beatIndex, cursor.stringIndex, srcFret);
         if (onStatusHint) {
             onStatusHint(i18n::tr("Extended fret ", "Perde ") + juce::String(srcFret)
@@ -2988,7 +4039,8 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
         }
         if (onSongModified) onSongModified();
         if (onCursorMoved) onCursorMoved(cursor);
-        repaint();
+        if (createdTarget) refreshLayout();
+        else repaint();
         return;
     }
 
@@ -3042,6 +4094,8 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
         for (auto* n : targets) {
             n->bendType = BendType::None;
             n->bendSemitones = 0.0f;
+            n->bendPoints.clear();
+            n->bendVibratoOnPeak = false;
         }
         if (onStatusHint)
             onStatusHint(isMulti
@@ -3055,16 +4109,16 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
         const Note* ref = targets.front();
         if (ref->bendType == BendType::None) {
             nextType = BendType::Bend; nextSemi = 2.0f;
-            hint = i18n::tr("Bend: Full (1 step)  [B: cycle / Shift+B: remove]",
-                            "Bend: Tam (1 ton)  [B: değiştir / Shift+B: kaldır]");
+            hint = i18n::tr("Bend: Full (1 step)  [B: editor / Shift+B: remove]",
+                            "Bend: Tam (1 ton)  [B: düzenleyici / Shift+B: kaldır]");
         } else if (ref->bendType == BendType::Bend && ref->bendSemitones >= 1.5f) {
             nextType = BendType::BendRelease; nextSemi = 2.0f;
-            hint = i18n::tr("Bend: Full Bend & Release  [B: cycle / Shift+B: remove]",
-                            "Bend: Tam Bend & Release  [B: değiştir / Shift+B: kaldır]");
+            hint = i18n::tr("Bend: Full Bend & Release  [B: editor / Shift+B: remove]",
+                            "Bend: Tam Bend & Release  [B: düzenleyici / Shift+B: kaldır]");
         } else if (ref->bendType == BendType::BendRelease && ref->bendSemitones >= 1.5f) {
             nextType = BendType::Bend; nextSemi = 1.0f;
-            hint = i18n::tr("Bend: Half (1/2 step)  [B: remove / Shift+B: remove]",
-                            "Bend: Yarım (1/2 ton)  [B: kaldır / Shift+B: kaldır]");
+            hint = i18n::tr("Bend: Half (1/2 step)  [B: editor / Shift+B: remove]",
+                            "Bend: Yarım (1/2 ton)  [B: düzenleyici / Shift+B: kaldır]");
         } else {
             nextType = BendType::None; nextSemi = 0.0f;
             hint = i18n::tr("Bend removed.", "Bend kaldırıldı.");
@@ -3072,6 +4126,7 @@ void TabScoreComponent::toggleTechniqueAtCursor(const juce::String& tech) {
         for (auto* n : targets) {
             n->bendType = nextType;
             n->bendSemitones = nextSemi;
+            n->bendPoints = (nextType != BendType::None) ? Note::makeDefaultBendCurve(nextType, nextSemi) : std::vector<BendPoint>{};
         }
         if (onStatusHint) onStatusHint(hint);
     } else if (tech == "hopo") {
@@ -3303,9 +4358,12 @@ void TabScoreComponent::applyChordAtCursor(const juce::String& chordName,
             if (firstBeat) auditionTarget = &b;
             firstBeat = false;
         });
-    } else if (auto* beat = getCursorBeat()) {
-        applyToBeat(*beat, true);
-        auditionTarget = beat;
+    } else {
+        bool created = false;
+        if (auto* beat = getOrCreateCursorBeat(created)) {
+            applyToBeat(*beat, true);
+            auditionTarget = beat;
+        }
     }
 
     if (onSongModified) onSongModified();
@@ -3337,6 +4395,102 @@ void TabScoreComponent::clearChordAtCursor() {
         if (onCursorMoved) onCursorMoved(cursor);
         refreshLayout();
     }
+}
+
+bool TabScoreComponent::getBendTargetSummary(Note& outSampleNote, int& outNoteCount) const {
+    outNoteCount = 0;
+    const auto* track = getActiveTrack();
+    if (!track || track->isPercussion)
+        return false;
+
+    if (selectionActive) {
+        BeatAddress lo, hi;
+        getNormalizedSelection(lo, hi);
+        bool gotFirst = false;
+        for (int m = lo.measureIndex; m <= hi.measureIndex && m < static_cast<int>(track->measures.size()); ++m) {
+            const auto& meas = track->measures[static_cast<size_t>(m)];
+            int bStart = (m == lo.measureIndex) ? lo.beatIndex : 0;
+            int bEnd = (m == hi.measureIndex) ? std::min(hi.beatIndex, static_cast<int>(meas.beats.size()) - 1)
+                                              : (static_cast<int>(meas.beats.size()) - 1);
+            for (int b = std::max(0, bStart); b <= bEnd; ++b) {
+                const auto& beat = meas.beats[static_cast<size_t>(b)];
+                if (beat.isRest) continue;
+                for (const auto& n : beat.notes) {
+                    if (!gotFirst) {
+                        outSampleNote = n;
+                        gotFirst = true;
+                    }
+                    ++outNoteCount;
+                }
+            }
+        }
+        return outNoteCount > 0;
+    }
+
+    if (cursor.measureIndex >= 0 && cursor.measureIndex < static_cast<int>(track->measures.size())) {
+        const auto& meas = track->measures[static_cast<size_t>(cursor.measureIndex)];
+        if (cursor.beatIndex >= 0 && cursor.beatIndex < static_cast<int>(meas.beats.size())) {
+            const auto& beat = meas.beats[static_cast<size_t>(cursor.beatIndex)];
+            if (!beat.isRest && !beat.notes.empty()) {
+                if (const auto* exact = beat.findNoteOnString(cursor.stringIndex)) {
+                    outSampleNote = *exact;
+                    outNoteCount = 1;
+                    return true;
+                }
+                // Convenient fallback: if cursor is on an empty string of a beat that has a note, pick the first note on that beat
+                outSampleNote = beat.notes.front();
+                outNoteCount = 1;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void TabScoreComponent::applyBendToSelection(bool removeBend, BendType bendType, float bendSemitones,
+                                             const std::vector<BendPoint>& points, float smoothness, bool peakVibrato) {
+    auto* track = getActiveTrack();
+    if (!track || track->isPercussion)
+        return;
+
+    std::vector<Note*> targets;
+    if (selectionActive) {
+        forEachSelectedBeat([&](Measure&, Beat& b, int, int) {
+            if (!b.isRest) {
+                for (auto& n : b.notes)
+                    targets.push_back(&n);
+            }
+        });
+    } else if (auto* beat = getCursorBeat()) {
+        if (!beat->isRest && !beat->notes.empty()) {
+            if (auto* exact = beat->findNoteOnString(cursor.stringIndex))
+                targets.push_back(exact);
+            else
+                targets.push_back(&beat->notes.front());
+        }
+    }
+
+    if (targets.empty())
+        return;
+
+    for (auto* n : targets) {
+        if (removeBend || bendType == BendType::None) {
+            n->bendType = BendType::None;
+            n->bendSemitones = 0.0f;
+            n->bendPoints.clear();
+            n->bendVibratoOnPeak = false;
+        } else {
+            n->bendType = bendType;
+            n->bendSemitones = std::clamp(bendSemitones, 0.25f, 6.0f);
+            n->bendPoints = points;
+            n->bendCurveSmoothness = std::clamp(smoothness, 0.0f, 1.0f);
+            n->bendVibratoOnPeak = peakVibrato;
+        }
+    }
+
+    if (onSongModified) onSongModified();
+    if (onCursorMoved) onCursorMoved(cursor);
+    repaint();
 }
 
 void TabScoreComponent::insertBeatAfterCursor() {
@@ -3400,21 +4554,28 @@ void TabScoreComponent::insertBeatAfterCursor() {
     }
 }
 
-void TabScoreComponent::deleteBeatAtCursor() {
+void TabScoreComponent::insertMeasureBeforeCursor() {
     auto* tr = getActiveTrack();
-    if (!tr || cursor.measureIndex >= static_cast<int>(tr->measures.size())) return;
-    auto& meas = tr->measures[static_cast<size_t>(cursor.measureIndex)];
-    if (meas.beats.size() <= 1) {
-        meas.beats[0].notes.clear();
-        meas.beats[0].isRest = true;
-    } else if (cursor.beatIndex < static_cast<int>(meas.beats.size())) {
-        meas.beats.erase(meas.beats.begin() + cursor.beatIndex);
+    if (!tr || !song) return;
+    int insertIdx = std::clamp(cursor.measureIndex, 0, static_cast<int>(tr->measures.size()));
+    int num = 4, den = 4;
+    if (insertIdx < static_cast<int>(tr->measures.size())) {
+        num = tr->measures[static_cast<size_t>(insertIdx)].timeSigNumerator;
+        den = tr->measures[static_cast<size_t>(insertIdx)].timeSigDenominator;
     }
-    meas.normalizeToCapacity();
+    song->insertMeasureAt(insertIdx, num, den);
+    selectionActive = false;
+    isMouseDraggingSelection = false;
+    cursor.measureIndex = insertIdx;
+    cursor.beatIndex = 0;
     clampCursor();
     if (onSongModified) onSongModified();
     if (onCursorMoved) onCursorMoved(cursor);
     refreshLayout();
+}
+
+void TabScoreComponent::deleteBeatAtCursor() {
+    deleteSelectionOrBeatCompletely();
 }
 
 void TabScoreComponent::deleteCurrentMeasure() {
@@ -3456,7 +4617,7 @@ void TabScoreComponent::deleteCurrentMeasure() {
 
 bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
     auto* tr = getActiveTrack();
-    if (!tr) return false;
+    if (!tr || tr->measures.empty()) return false;
 
     auto mods = key.getModifiers();
     bool ctrl = mods.isCommandDown();
@@ -3496,15 +4657,7 @@ bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
         }
         if (code == 'V' || code == 'v') { pasteAtCursor(); return true; }
         if (code == juce::KeyPress::insertKey && song) {
-            int num = 4, den = 4;
-            if (cursor.measureIndex >= 0 && cursor.measureIndex < static_cast<int>(tr->measures.size())) {
-                num = tr->measures[static_cast<size_t>(cursor.measureIndex)].timeSigNumerator;
-                den = tr->measures[static_cast<size_t>(cursor.measureIndex)].timeSigDenominator;
-            }
-            song->insertMeasureAt(cursor.measureIndex, num, den);
-            selectionActive = false;
-            if (onSongModified) onSongModified();
-            refreshLayout();
+            insertMeasureBeforeCursor();
             return true;
         }
         if (code == juce::KeyPress::deleteKey && song) {
@@ -3636,6 +4789,22 @@ bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
         auto& meas = tr->measures[static_cast<size_t>(cursor.measureIndex)];
         if (cursor.beatIndex + 1 < static_cast<int>(meas.beats.size())) {
             cursor.beatIndex++;
+        } else if (!shift && !meas.beats.empty() && meas.getRemainingQuarters() >= 0.125 - kCapEps) {
+            // Guitar Pro style: if the current measure still has unfilled time capacity (e.g. after Delete),
+            // pressing Right/Tab appends the next beat slot inside THIS measure instead of jumping out!
+            double rem = meas.getRemainingQuarters();
+            const auto& prevBeat = meas.beats.back();
+            double desiredQ = std::min(4.0 / static_cast<double>(prevBeat.duration), rem);
+            Beat nb;
+            nb.duration = largestStandardDurationFitting(desiredQ);
+            nb.isRest = true;
+            meas.beats.push_back(nb);
+            cursor.beatIndex = static_cast<int>(meas.beats.size()) - 1;
+            selectionActive = false;
+            if (onSongModified) onSongModified();
+            if (onCursorMoved) onCursorMoved(cursor);
+            refreshLayout();
+            return true;
         } else if (cursor.measureIndex + 1 < static_cast<int>(tr->measures.size())) {
             cursor.measureIndex++;
             cursor.beatIndex = 0;
@@ -3659,8 +4828,12 @@ bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
         return true;
     }
 
-    if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) {
-        deleteSelectionOrNote();
+    if (code == juce::KeyPress::backspaceKey) {
+        replaceSelectionOrNoteWithRest();
+        return true;
+    }
+    if (code == juce::KeyPress::deleteKey) {
+        deleteSelectionOrBeatCompletely();
         return true;
     }
     if (code == juce::KeyPress::insertKey) {
@@ -3716,6 +4889,10 @@ bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
         return true;
     }
 
+    // Never let Alt+<key> or AltGr (Ctrl+Alt on Windows/Turkish keyboards) trigger single-key tab mutations
+    if (ctrl || alt)
+        return false;
+
     // Duration & Technique Shortcuts:
     // '+' = Shorter (faster) note (Whole -> 1/2 -> 1/4 -> 1/8 -> 1/16 -> 1/32)
     // '-' = Longer note (1/32 -> 1/16 -> 1/8 -> 1/4 -> 1/2 -> Whole)
@@ -3728,7 +4905,12 @@ bool TabScoreComponent::keyPressed(const juce::KeyPress& key) {
     if (ch == 'a' || ch == 'A') { if (onRequestChordDialog) onRequestChordDialog(); return true; } // GP: A = Chord Diagram!
     if (ch == 'c' || ch == 'C') { duplicateCurrentBeat(); return true; } // Guitar Pro quick repeat beat!
     if (ch == 'b' || ch == 'B') {
-        toggleTechniqueAtCursor(shift ? "bend_clear" : "bend");
+        if (shift)
+            toggleTechniqueAtCursor("bend_clear");
+        else if (onRequestBendDialog)
+            onRequestBendDialog();
+        else
+            toggleTechniqueAtCursor("bend");
         return true;
     }
     if (ch == 'h' || ch == 'H') { toggleTechniqueAtCursor("hopo"); return true; }
