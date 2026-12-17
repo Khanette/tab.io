@@ -3,35 +3,52 @@
 namespace notate {
 
 ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap currentMap,
-                                                         std::function<void(const ArticulationMap&)> onApplyCallback)
-    : map(std::move(currentMap)), onApply(std::move(onApplyCallback)) {
+                                                         std::function<void(const ArticulationMap&)> onApplyCallback,
+                                                         std::function<void(int ksMidiNote, int testVelocity, bool nonLatching)> onTestKeyswitchCallback)
+    : map(std::move(currentMap)), onApply(std::move(onApplyCallback)), onTestKeyswitch(std::move(onTestKeyswitchCallback)) {
     presetCombo.addItem("Orange Tree Evolution (Velocity + Legato)", 1);
     presetCombo.addItem("Orange Tree Evolution (MIDI Guitar Ch 1-6 + KS)", 2);
     presetCombo.addItem("Orange Tree Evolution Bass (Rick / Roundwound)", 3);
-    presetCombo.addItem("Shreddage 3 (TACT Keyswitches C-1..A-1 + Legato)", 4);
-    presetCombo.addItem("Shreddage 3 (TACT Velocity Split + KS)", 5);
-    presetCombo.addItem("Ample Guitar (Keyswitches C0-G0)", 6);
-    presetCombo.addItem("Odin II / Metal Guitar", 7);
-    presetCombo.addItem("Standard (Pitch Bend + CC)", 8);
-    presetCombo.addItem("Oud / Ud (Kontakt +1 Oct, Natural Dynamics)", 9);
+    presetCombo.addItem("Shreddage 3.5 - 6-String (Telos/Stratus/Rogue: KS C0/C#0)", 4);
+    presetCombo.addItem("Shreddage 3.5 - 6-String Vel Split (C0: 1-58 PM / 64-119 Sus)", 5);
+    presetCombo.addItem("Shreddage 3.5 - 7/8-String (Hydra/Argent/Serpent: KS C-1/C#-1)", 6);
+    presetCombo.addItem("Shreddage 3.5 - 7/8-String Vel Split (C-1: 1-58 PM / 64-119 Sus)", 7);
+    presetCombo.addItem("Shreddage 3.5 - Power Chords 6-String (D#0 Sus / E0 PM)", 8);
+    presetCombo.addItem("Shreddage 3.5 Bass (Abyss / Precision - KS C-1/C#-1)", 9);
+    presetCombo.addItem("Ample Guitar Electric (AGP/AGG/AGF/AGTC - C0..F0)", 10);
+    presetCombo.addItem("Ample Guitar Acoustic (AGM/AGT/AGL/AGH - C0..F0)", 11);
+    presetCombo.addItem("Ample Metal Eclipse (AME - C0..F0, Tight PM)", 12);
+    presetCombo.addItem("Ample Metal Hellrazer (AMH 9-String - C-1..F-1)", 13);
+    presetCombo.addItem("Ample Bass (ABP/ABJ/ABY/AMR - C-1..F-1)", 14);
+    presetCombo.addItem("Odin II / Metal Guitar", 15);
+    presetCombo.addItem("Standard (Pitch Bend + CC)", 16);
+    presetCombo.addItem("Oud / Ud (Kontakt +1 Oct, Natural Dynamics)", 17);
     presetCombo.onChange = [this]() {
         switch (presetCombo.getSelectedId()) {
-            case 1: loadFromMap(ArticulationMap::createOrangeTreeEvolutionVelocity()); break;
-            case 2: loadFromMap(ArticulationMap::createOrangeTreeEvolutionMidiGuitar()); break;
-            case 3: loadFromMap(ArticulationMap::createOrangeTreeEvolutionBass()); break;
-            case 4: loadFromMap(ArticulationMap::createShreddage3()); break;
-            case 5: loadFromMap(ArticulationMap::createShreddage3Velocity()); break;
-            case 6: loadFromMap(ArticulationMap::createAmpleGuitar()); break;
-            case 7: loadFromMap(ArticulationMap::createOdinII()); break;
-            case 8: loadFromMap(ArticulationMap::createStandard()); break;
-            case 9: loadFromMap(ArticulationMap::createOud()); break;
+            case 1:  loadFromMap(ArticulationMap::createOrangeTreeEvolutionVelocity()); break;
+            case 2:  loadFromMap(ArticulationMap::createOrangeTreeEvolutionMidiGuitar()); break;
+            case 3:  loadFromMap(ArticulationMap::createOrangeTreeEvolutionBass()); break;
+            case 4:  loadFromMap(ArticulationMap::createShreddage35Factory()); break;
+            case 5:  loadFromMap(ArticulationMap::createShreddage35VelSplit6Str()); break;
+            case 6:  loadFromMap(ArticulationMap::createShreddage35Keyswitch()); break;
+            case 7:  loadFromMap(ArticulationMap::createShreddage35VelSplit8Str()); break;
+            case 8:  loadFromMap(ArticulationMap::createShreddage35PowerChords()); break;
+            case 9:  loadFromMap(ArticulationMap::createShreddage35Bass()); break;
+            case 10: loadFromMap(ArticulationMap::createAmpleGuitarElectric()); break;
+            case 11: loadFromMap(ArticulationMap::createAmpleGuitarAcoustic()); break;
+            case 12: loadFromMap(ArticulationMap::createAmpleMetalEclipse()); break;
+            case 13: loadFromMap(ArticulationMap::createAmpleMetalHellrazer()); break;
+            case 14: loadFromMap(ArticulationMap::createAmpleBass()); break;
+            case 15: loadFromMap(ArticulationMap::createOdinII()); break;
+            case 16: loadFromMap(ArticulationMap::createStandard()); break;
+            case 17: loadFromMap(ArticulationMap::createOud()); break;
             default: break;
         }
     };
 
     presetLbl.setText(i18n::tr("VST Articulation Preset:", "VST Artikülasyon Ön Ayarı:"), juce::dontSendNotification);
-    leftHeader.setText(i18n::tr("VELOCITY BANDS & ENGINE RULES (EVOLUTION / SHREDDAGE 3)",
-                                "VELOCİTY ARALIKLARI & MOTOR KURALLARI (EVOLUTION / SHREDDAGE 3)"),
+    leftHeader.setText(i18n::tr("VELOCITY BANDS & ENGINE RULES (EVOLUTION / SHREDDAGE 3.5 / AMPLE)",
+                                "VELOCİTY ARALIKLARI & MOTOR KURALLARI (EVOLUTION / SHREDDAGE 3.5 / AMPLE)"),
                        juce::dontSendNotification);
     rightHeader.setText(i18n::tr("KEYSWITCHES (KONTAKT / MIDI), BEND & VIBRATO",
                                  "KEYSWITCHLER (KONTAKT / MIDI), BEND & VİBRATO"),
@@ -75,6 +92,56 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
     for (auto* cb : { &sustainCombo, &pmCombo, &deadCombo, &hopoCombo, &slideCombo, &harmCombo, &pinchHarmCombo, &downstrokeKsCombo, &upstrokeKsCombo })
         populateNoteCombo(*cb);
 
+    ksOctDownBtn.setColour(juce::TextButton::buttonColourId, theme::bgElevated);
+    ksOctUpBtn.setColour(juce::TextButton::buttonColourId, theme::bgElevated);
+    ksOctDownBtn.setTooltip(i18n::tr("Shift all active keyswitches down 1 octave (-12 semitones)", "Tüm aktif keyswitchleri 1 oktav aşağı kaydır (-12 yarım ton)"));
+    ksOctUpBtn.setTooltip(i18n::tr("Shift all active keyswitches up 1 octave (+12 semitones)", "Tüm aktif keyswitchleri 1 oktav yukarı kaydır (+12 yarım ton)"));
+    ksOctDownBtn.onClick = [this]() { shiftAllKeyswitches(-12); };
+    ksOctUpBtn.onClick   = [this]() { shiftAllKeyswitches(+12); };
+
+    auto styleTestBtn = [&](juce::TextButton& b, std::function<void()> fn) {
+        b.setButtonText(i18n::tr("Test", "Test"));
+        b.setColour(juce::TextButton::buttonColourId, theme::accentBlue.darker(0.35f));
+        b.setTooltip(i18n::tr("Send this keyswitch + open low E test note to your VST live",
+                              "Bu keyswitch + açık kalın Mi test notasını VST'ye canlı gönder"));
+        b.onClick = std::move(fn);
+    };
+    styleTestBtn(sustainTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round((susVelRange.getMinValue() + susVelRange.getMaxValue()) * 0.5)) : 100;
+        triggerKeyswitchTest(sustainCombo, v);
+    });
+    styleTestBtn(pmTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round((pmVelRange.getMinValue() + pmVelRange.getMaxValue()) * 0.5)) : 45;
+        triggerKeyswitchTest(pmCombo, v);
+    });
+    styleTestBtn(deadTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round((deadVelRange.getMinValue() + deadVelRange.getMaxValue()) * 0.5)) : 15;
+        triggerKeyswitchTest(deadCombo, v);
+    });
+    styleTestBtn(hopoTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round((susVelRange.getMinValue() + susVelRange.getMaxValue()) * 0.5)) : 92;
+        triggerKeyswitchTest(hopoCombo, v);
+    });
+    styleTestBtn(slideTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round((susVelRange.getMinValue() + susVelRange.getMaxValue()) * 0.5)) : 96;
+        triggerKeyswitchTest(slideCombo, v);
+    });
+    styleTestBtn(harmTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round((susVelRange.getMinValue() + susVelRange.getMaxValue()) * 0.5)) : 96;
+        triggerKeyswitchTest(harmCombo, v);
+    });
+    styleTestBtn(pinchHarmTestBtn, [this]() {
+        int v = useVelRangesToggle.getToggleState()
+            ? static_cast<int>(std::round(squealVelRange.getMaxValue())) : 127;
+        triggerKeyswitchTest(pinchHarmCombo, v);
+    });
+
     hintLabel.setFont(juce::Font(11.0f));
     hintLabel.setColour(juce::Label::textColourId, theme::textSecondary);
     hintLabel.setText("Tip: Match Evolution's Mapping tab velocity ranges (Mute / Palm Mute / Sustain / Squeal). For exact tab strings, enable MIDI Guitar Mode in Evolution + Kontakt Omni.",
@@ -88,7 +155,7 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
     };
 
     for (auto* c : std::initializer_list<juce::Component*>{
-        &presetLbl, &presetCombo, &leftHeader, &rightHeader,
+        &presetLbl, &presetCombo, &leftHeader, &rightHeader, &ksOctDownBtn, &ksOctUpBtn,
         &useVelRangesToggle,
         &deadVelLbl, &deadVelRange, &deadVelVal,
         &pmVelLbl, &pmVelRange, &pmVelVal,
@@ -97,8 +164,13 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
         &nonLatchingKsToggle, &legatoHopoToggle, &legatoSlideToggle, &midiGuitarToggle, &sustainPedalToggle,
         &octaveLbl, &octaveCombo,
         &pbRangeLbl, &pbRangeSlider,
-        &sustainLbl, &sustainCombo, &pmLbl, &pmCombo, &deadLbl, &deadCombo,
-        &hopoLbl, &hopoCombo, &slideLbl, &slideCombo, &harmLbl, &harmCombo, &pinchHarmLbl, &pinchHarmCombo,
+        &sustainLbl, &sustainCombo, &sustainTestBtn,
+        &pmLbl, &pmCombo, &pmTestBtn,
+        &deadLbl, &deadCombo, &deadTestBtn,
+        &hopoLbl, &hopoCombo, &hopoTestBtn,
+        &slideLbl, &slideCombo, &slideTestBtn,
+        &harmLbl, &harmCombo, &harmTestBtn,
+        &pinchHarmLbl, &pinchHarmCombo, &pinchHarmTestBtn,
         &downstrokeKsLbl, &downstrokeKsCombo, &upstrokeKsLbl, &upstrokeKsCombo,
         &strumSpreadLbl, &strumSpreadSlider,
         &pmGateLbl, &pmGateSlider, &vibDepthLbl, &vibDepthSlider,
@@ -108,7 +180,25 @@ ArticulationDialogComponent::ArticulationDialogComponent(ArticulationMap current
     }
 
     loadFromMap(map);
-    setSize(780, 585);
+    setSize(850, 600);
+}
+
+void ArticulationDialogComponent::shiftAllKeyswitches(int semitones) {
+    for (auto* cb : { &sustainCombo, &pmCombo, &deadCombo, &hopoCombo, &slideCombo, &harmCombo, &pinchHarmCombo, &downstrokeKsCombo, &upstrokeKsCombo }) {
+        int id = cb->getSelectedId();
+        if (id > 1) {
+            int curMidi = id - 2;
+            int nextMidi = std::clamp(curMidi + semitones, 0, 60);
+            cb->setSelectedId(nextMidi + 2, juce::dontSendNotification);
+        }
+    }
+}
+
+void ArticulationDialogComponent::triggerKeyswitchTest(const juce::ComboBox& cb, int testVelocity) {
+    if (!onTestKeyswitch) return;
+    int id = cb.getSelectedId();
+    int ksMidi = (id <= 1) ? -1 : (id - 2);
+    onTestKeyswitch(ksMidi, std::clamp(testVelocity, 1, 127), nonLatchingKsToggle.getToggleState());
 }
 
 void ArticulationDialogComponent::populateNoteCombo(juce::ComboBox& cb) {
@@ -120,10 +210,34 @@ void ArticulationDialogComponent::populateNoteCombo(juce::ComboBox& cb) {
 
 void ArticulationDialogComponent::updatePresetHint(const juce::String& presetName) {
     if (presetName.containsIgnoreCase("Shreddage")) {
-        hintLabel.setText(i18n::tr(
-            "Shreddage 3 (TACT): Latching KS C-1 Sustain, C#-1 Mute, D-1 Slide, G-1 Choke, G#-1 Harmonics, A-1 Pinch; Legato overlap HO/PO, CC#1 Vibrato, CC#64 Let Ring, Pitch Bend +-2.",
-            "Shreddage 3 (TACT): Latching KS C-1 Sustain, C#-1 Palm Mute, D-1 Slide, G-1 Choke, G#-1 Harmonik, A-1 Pinch; Legato örtüşmeli H/P, CC#1 Vibrato, CC#64 Let Ring, Pitch Bend +-2."),
-            juce::dontSendNotification);
+        if (presetName.containsIgnoreCase("7/8-String") || presetName.containsIgnoreCase("Bass")) {
+            hintLabel.setText(i18n::tr(
+                "Shreddage 3.5 (7/8-String / Bass - C-1..A-1, MIDI 12..21): Click 'Test' next to Palm Mute while watching Kontakt's keyboard; use 'KS +1 Oct' if your snapshot maps to C0.",
+                "Shreddage 3.5 (7/8 Telli / Bas - C-1..A-1, MIDI 12..21): Kontakt klavyesine bakarak Palm Mute yanındaki 'Test' butonuna basın; snapshot'ınız C0 kullanıyorsa 'KS +1 Oct' kullanın."),
+                juce::dontSendNotification);
+        } else if (presetName.containsIgnoreCase("Power Chord")) {
+            hintLabel.setText(i18n::tr(
+                "Shreddage 3.5 (Power Chords 6-String): D#0 (27) Power Chord Sustain, E0 (28) Power Chord Mute, G0 (31) Choke. Click 'Test' to verify live in Kontakt.",
+                "Shreddage 3.5 (Power Chords 6 Telli): D#0 (27) Power Chord Sustain, E0 (28) Power Chord Mute, G0 (31) Choke. Kontakt'ta canlı görmek için 'Test'e basın."),
+                juce::dontSendNotification);
+        } else {
+            hintLabel.setText(i18n::tr(
+                "Shreddage 3.5 (6-String Telos/Stratus/Rogue - C0..A0, MIDI 24..33): C0 Sustain, C#0 Palm Mute (Vel 20-58), G0 Choke. Click 'Test' to see the red keyswitch light up in Kontakt; use KS -1/+1 Oct if needed.",
+                "Shreddage 3.5 (6 Telli Telos/Stratus/Rogue - C0..A0, MIDI 24..33): C0 Sustain, C#0 Palm Mute (Vel 20-58), G0 Choke. Kontakt'ta kırmızı tuşun yandığını görmek için 'Test'e basın; gerekirse KS -1/+1 Oct kullanın."),
+                juce::dontSendNotification);
+        }
+    } else if (presetName.containsIgnoreCase("Ample")) {
+        if (presetName.containsIgnoreCase("Hellrazer") || presetName.containsIgnoreCase("Ample Bass")) {
+            hintLabel.setText(i18n::tr(
+                "Ample Sound (Low-Range C-1..F-1, MIDI 12..17): C-1 Sustain, C#-1 Harmonic, D-1 Palm Mute (Vel 1-20 = Dead Note), E-1 Legato Slide, F-1 HO/PO + CC#64 Let Ring.",
+                "Ample Sound (Alt Oktav C-1..F-1, MIDI 12..17): C-1 Sustain, C#-1 Harmonik, D-1 Palm Mute (Vel 1-20 = Dead Note), E-1 Legato Slide, F-1 HO/PO + CC#64 Let Ring."),
+                juce::dontSendNotification);
+        } else {
+            hintLabel.setText(i18n::tr(
+                "Ample Guitar / Metal (C0..F0, MIDI 24..29): C0 Sustain (Vel 42-124), C#0 Harmonic (Vel 127 = Pinch), D0 Palm Mute (Vel 1-20 = Dead Note), E0 Legato Slide, F0 HO/PO + CC#64 Let Ring.",
+                "Ample Guitar / Metal (C0..F0, MIDI 24..29): C0 Sustain (Vel 42-124), C#0 Harmonik (Vel 127 = Pinch), D0 Palm Mute (Vel 1-20 = Dead Note), E0 Legato Slide, F0 HO/PO + CC#64 Let Ring."),
+                juce::dontSendNotification);
+        }
     } else if (presetName.containsIgnoreCase("Orange Tree")) {
         hintLabel.setText(i18n::tr(
             "Orange Tree Evolution: Matches Evolution Mapping velocity ranges (Dead/PM/Sustain/Squeal) + Legato overlap. For per-string routing, enable MIDI Guitar Mode + Kontakt Omni.",
@@ -131,8 +245,8 @@ void ArticulationDialogComponent::updatePresetHint(const juce::String& presetNam
             juce::dontSendNotification);
     } else {
         hintLabel.setText(i18n::tr(
-            "Tip: Kontakt displays Middle C (MIDI 60) as C3 (1 octave below C4). Both Kontakt and standard MIDI note names are shown in the Keyswitch dropdowns.",
-            "İpucu: Kontakt orta Do'yu (MIDI 60) C3 olarak gösterir. Keyswitch listesinde hem Kontakt hem standart MIDI nota adları birlikte gösterilir."),
+            "Tip: Click 'Test' next to any Keyswitch while watching your VST keyboard to confirm the exact MIDI note. Use KS -1/+1 Oct to shift all keyswitches by an octave.",
+            "İpucu: VST klavyenize bakarken herhangi bir Keyswitch yanındaki 'Test'e basarak tam MIDI notasını doğrulayabilirsiniz. KS -1/+1 Oct ile tüm keyswitchleri 1 oktav kaydırabilirsiniz."),
             juce::dontSendNotification);
     }
 }
@@ -309,23 +423,36 @@ void ArticulationDialogComponent::resized() {
     octaveCombo.setBounds(octRow);
 
     // Right column: Keyswitches & CC
-    rightHeader.setBounds(rightCol.removeFromTop(20));
+    auto rHeadRow = rightCol.removeFromTop(22);
+    ksOctUpBtn.setBounds(rHeadRow.removeFromRight(68));
+    rHeadRow.removeFromRight(5);
+    ksOctDownBtn.setBounds(rHeadRow.removeFromRight(68));
+    rHeadRow.removeFromRight(6);
+    rightHeader.setBounds(rHeadRow);
     rightCol.removeFromTop(6);
 
     auto ksRow = [&](juce::Label& l, juce::Component& c) {
         auto line = rightCol.removeFromTop(25);
-        l.setBounds(line.removeFromLeft(185));
+        l.setBounds(line.removeFromLeft(166));
         c.setBounds(line);
         rightCol.removeFromTop(7);
     };
+    auto ksTestRow = [&](juce::Label& l, juce::ComboBox& cb, juce::TextButton& btn) {
+        auto line = rightCol.removeFromTop(25);
+        l.setBounds(line.removeFromLeft(166));
+        btn.setBounds(line.removeFromRight(46));
+        line.removeFromRight(5);
+        cb.setBounds(line);
+        rightCol.removeFromTop(7);
+    };
     ksRow(pbRangeLbl, pbRangeSlider);
-    ksRow(sustainLbl, sustainCombo);
-    ksRow(pmLbl, pmCombo);
-    ksRow(deadLbl, deadCombo);
-    ksRow(hopoLbl, hopoCombo);
-    ksRow(slideLbl, slideCombo);
-    ksRow(harmLbl, harmCombo);
-    ksRow(pinchHarmLbl, pinchHarmCombo);
+    ksTestRow(sustainLbl, sustainCombo, sustainTestBtn);
+    ksTestRow(pmLbl, pmCombo, pmTestBtn);
+    ksTestRow(deadLbl, deadCombo, deadTestBtn);
+    ksTestRow(hopoLbl, hopoCombo, hopoTestBtn);
+    ksTestRow(slideLbl, slideCombo, slideTestBtn);
+    ksTestRow(harmLbl, harmCombo, harmTestBtn);
+    ksTestRow(pinchHarmLbl, pinchHarmCombo, pinchHarmTestBtn);
     ksRow(downstrokeKsLbl, downstrokeKsCombo);
     ksRow(upstrokeKsLbl, upstrokeKsCombo);
     ksRow(strumSpreadLbl, strumSpreadSlider);

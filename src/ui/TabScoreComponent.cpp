@@ -2669,45 +2669,44 @@ void TabScoreComponent::duplicateCurrentBeat() {
 
     bool placed = false;
 
-    // Search forward from the beat after cursor for the next EMPTY (rest) span
-    // wide enough to hold `copy` without ever overwriting an existing note!
+    // Search from the current measure forward for the unwritten trailing space at the END
+    // of a measure (strictly after the last written note in that measure) wide enough to hold `copy`
+    // without ever overwriting an existing note OR an intentional interior rest!
     for (int m = cursor.measureIndex; m < static_cast<int>(tr->measures.size()) && !placed; ++m) {
         auto& dstMeas = tr->measures[static_cast<size_t>(m)];
 
-        int startB = (m == cursor.measureIndex) ? (cursor.beatIndex + 1) : 0;
-        double prefixQ = 0.0;
-        for (int i = 0; i < startB && i < static_cast<int>(dstMeas.beats.size()); ++i)
-            prefixQ += dstMeas.beats[static_cast<size_t>(i)].getQuarterLength();
-
-        const double measCapQ = dstMeas.getCapacityInQuarters();
-        for (int b = startB; b < static_cast<int>(dstMeas.beats.size()); ++b) {
-            const double bLen = dstMeas.beats[static_cast<size_t>(b)].getQuarterLength();
-            if (isEmptyBeat(dstMeas.beats[static_cast<size_t>(b)])) {
-                double emptySpanQ = 0.0;
-                for (int k = b; k < static_cast<int>(dstMeas.beats.size()) && isEmptyBeat(dstMeas.beats[static_cast<size_t>(k)]); ++k)
-                    emptySpanQ += dstMeas.beats[static_cast<size_t>(k)].getQuarterLength();
-
-                double remCapQ = measCapQ - prefixQ;
-                if (copyLenQ <= emptySpanQ + kCapEps && copyLenQ <= remCapQ + kCapEps) {
-                    int lastB = b;
-                    bool clipped = false;
-                    std::vector<Beat> one { copy };
-                    if (overwriteSpanInMeasure(dstMeas, b, one, lastB, clipped) > 0) {
-                        cursor.measureIndex = m;
-                        cursor.beatIndex = lastB;
-                        placed = true;
-                        break;
-                    }
-                }
+        int lastWrittenIdx = -1;
+        for (int i = static_cast<int>(dstMeas.beats.size()) - 1; i >= 0; --i) {
+            if (!isEmptyBeat(dstMeas.beats[static_cast<size_t>(i)])) {
+                lastWrittenIdx = i;
+                break;
             }
-            prefixQ += bLen;
         }
 
-        // If rests were deleted with Delete and free capacity remains at the end of dstMeas, append cleanly!
-        if (!placed && prefixQ + copyLenQ <= measCapQ + kCapEps) {
-            dstMeas.beats.push_back(copy);
+        int trailStart = lastWrittenIdx + 1;
+        if (m == cursor.measureIndex && isEmptyBeat(copy))
+            trailStart = std::max(trailStart, cursor.beatIndex + 1);
+
+        double prefixBeforeTrailQ = 0.0;
+        for (int i = 0; i < trailStart && i < static_cast<int>(dstMeas.beats.size()); ++i)
+            prefixBeforeTrailQ += dstMeas.beats[static_cast<size_t>(i)].getQuarterLength();
+
+        const double measCapQ = dstMeas.getCapacityInQuarters();
+        const double trailingSpaceQ = measCapQ - prefixBeforeTrailQ;
+
+        if (copyLenQ <= trailingSpaceQ + kCapEps) {
+            const bool hadTrailingRests = (trailStart < static_cast<int>(dstMeas.beats.size()));
+            if (hadTrailingRests) {
+                // Every beat from trailStart to the end is an unwritten trailing rest — replace cleanly
+                dstMeas.beats.erase(dstMeas.beats.begin() + trailStart, dstMeas.beats.end());
+                dstMeas.beats.push_back(copy);
+                dstMeas.normalizeToCapacity();
+            } else {
+                // Trailing rests were deleted with Delete — append directly into the free end capacity
+                dstMeas.beats.push_back(copy);
+            }
             cursor.measureIndex = m;
-            cursor.beatIndex = static_cast<int>(dstMeas.beats.size()) - 1;
+            cursor.beatIndex = std::clamp(trailStart, 0, std::max(0, static_cast<int>(dstMeas.beats.size()) - 1));
             placed = true;
         }
     }

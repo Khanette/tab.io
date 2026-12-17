@@ -12,7 +12,8 @@ namespace notate {
 class ArticulationDialogComponent : public juce::Component {
 public:
     ArticulationDialogComponent(ArticulationMap currentMap,
-                                std::function<void(const ArticulationMap&)> onApplyCallback);
+                                std::function<void(const ArticulationMap&)> onApplyCallback,
+                                std::function<void(int ksMidiNote, int testVelocity, bool nonLatching)> onTestKeyswitchCallback = {});
     ~ArticulationDialogComponent() override = default;
 
     void paint(juce::Graphics& g) override;
@@ -23,11 +24,14 @@ private:
     void setupRangeSlider(juce::Slider& s, juce::Label& valueLbl);
     void updateVelocityRangeLabels();
     void updatePresetHint(const juce::String& presetName);
+    void shiftAllKeyswitches(int semitones);
+    void triggerKeyswitchTest(const juce::ComboBox& cb, int testVelocity);
     void loadFromMap(const ArticulationMap& m);
     ArticulationMap collectMap() const;
 
     ArticulationMap map;
     std::function<void(const ArticulationMap&)> onApply;
+    std::function<void(int ksMidiNote, int testVelocity, bool nonLatching)> onTestKeyswitch;
 
     // Header
     juce::Label presetLbl { {}, "VST Articulation Preset:" };
@@ -64,30 +68,39 @@ private:
 
     // Right Column: Keyswitches & CC
     juce::Label rightHeader { {}, "KEYSWITCHES, BEND & VIBRATO" };
+    juce::TextButton ksOctDownBtn { "KS -1 Oct" };
+    juce::TextButton ksOctUpBtn   { "KS +1 Oct" };
 
     juce::Label pbRangeLbl { {}, "Pitch Bend Range (Semitones):" };
     juce::Slider pbRangeSlider;
 
     juce::Label sustainLbl { {}, "Sustain Keyswitch:" };
     juce::ComboBox sustainCombo;
+    juce::TextButton sustainTestBtn { "Test" };
 
     juce::Label pmLbl { {}, "Palm Mute Keyswitch:" };
     juce::ComboBox pmCombo;
+    juce::TextButton pmTestBtn { "Test" };
 
     juce::Label deadLbl { {}, "Dead Note (X) Keyswitch:" };
     juce::ComboBox deadCombo;
+    juce::TextButton deadTestBtn { "Test" };
 
     juce::Label hopoLbl { {}, "Hammer-On / Pull-Off KS:" };
     juce::ComboBox hopoCombo;
+    juce::TextButton hopoTestBtn { "Test" };
 
     juce::Label slideLbl { {}, "Slide Keyswitch:" };
     juce::ComboBox slideCombo;
+    juce::TextButton slideTestBtn { "Test" };
 
     juce::Label harmLbl { {}, "Natural Harmonic KS:" };
     juce::ComboBox harmCombo;
+    juce::TextButton harmTestBtn { "Test" };
 
     juce::Label pinchHarmLbl { {}, "Pinch Harmonic / Squeal KS:" };
     juce::ComboBox pinchHarmCombo;
+    juce::TextButton pinchHarmTestBtn { "Test" };
 
     juce::Label downstrokeKsLbl { {}, "Downstrum Pick KS:" };
     juce::ComboBox downstrokeKsCombo;

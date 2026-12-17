@@ -31,6 +31,9 @@ public:
     std::function<void()> onMixerChanged;
     std::function<void()> onTrackSettingsChanged;
     std::function<void(int trackIdx, bool isInstrument, int fxSlot)> onRequestLoadPlugin;
+    std::function<void(int trackIdx, const juce::PluginDescription& desc)> onQuickLoadInstrument;
+    std::function<void(int trackIdx, int fxSlot, const juce::PluginDescription& desc)> onQuickLoadFx;
+    std::function<void(int trackIdx, int fromSlot, int toSlot)> onMoveFxRequested;
     std::function<void(int trackIdx)> onOpenArticulationDialog;
 
     // ListBoxModel
@@ -45,6 +48,7 @@ public:
     void mouseUp(const juce::MouseEvent& e) override;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
 
 private:
@@ -68,6 +72,14 @@ private:
     int dragStartY = 0;
     int dragInsertIndex = -1;
     bool isDraggingTrackRow = false;
+
+    // Drag-and-drop FX slot reordering state
+    int dragFxSourceSlot = -1;
+    int dragFxStartY = 0;
+    int dragFxCurrentY = 0;
+    int dragFxTargetSlot = -1;
+    bool isDraggingFxSlot = false;
+    bool suppressNextFxClick = false;
 
     juce::Label tracksHeader;
     juce::TextButton addTrackBtn { "+ Track" };

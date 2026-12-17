@@ -9,18 +9,18 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-Early%20Alpha%20(v0.3.0)-f2a93b?style=for-the-badge" alt="Early Alpha" />
+  <img src="https://img.shields.io/badge/status-Early%20Alpha%20(v0.4.0)-f2a93b?style=for-the-badge" alt="Early Alpha" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-5992ff?style=for-the-badge" alt="Windows x64" />
   <img src="https://img.shields.io/badge/C%2B%2B17-JUCE%207.0.12-34c77b?style=for-the-badge" alt="C++17 + JUCE 7" />
-  <img src="https://img.shields.io/badge/VST2%20%2F%20VST3-Real--Time%20Host-75b8ff?style=for-the-badge" alt="VST2/VST3 Host" />
+  <img src="https://img.shields.io/badge/VST2%20%2F%20VST3-Built--in%20DSP%20%26%20Drum%20Rack-75b8ff?style=for-the-badge" alt="VST2/VST3 & Built-in DSP" />
 </p>
 
 > [!WARNING]
 > **Early Version / Active Development (Erken Sürüm — Geliştirme Aşamasında)**
 >
-> **EN:** `tab.io` is currently in an **early preview stage (`v0.3.0-alpha`)** and is **actively being developed**. New features, UI refinements, notation improvements, and bug fixes are continuously being added. You may encounter rough edges or unfinished behaviors — feedback and issue reports are always welcome!
+> **EN:** `tab.io` is currently in an **early preview stage (`v0.4.0-alpha`)** and is **actively being developed**. New features, built-in studio instruments/FX, notation improvements, and bug fixes are continuously being added. You may encounter rough edges or unfinished behaviors — feedback and issue reports are always welcome!
 >
-> **TR:** `tab.io` şu anda **erken geliştirme aşamasında (`v0.3.0-alpha`)** olup **aktif olarak geliştirilmeye devam edilmektedir**. Yeni özellikler, arayüz iyileştirmeleri ve hata düzeltmeleri düzenli olarak eklenmektedir. Erken sürüm olduğu için ufak eksikler veya hatalarla karşılaşabilirsiniz — geri bildirimleriniz ve hata bildirimleriniz her zaman değerlidir!
+> **TR:** `tab.io` şu anda **erken geliştirme aşamasında (`v0.4.0-alpha`)** olup **aktif olarak geliştirilmeye devam edilmektedir**. Yeni özellikler, dahili stüdyo enstrümanları/efektleri, arayüz iyileştirmeleri ve hata düzeltmeleri düzenli olarak eklenmektedir. Erken sürüm olduğu için ufak eksikler veya hatalarla karşılaşabilirsiniz — geri bildirimleriniz ve hata bildirimleriniz her zaman değerlidir!
 
 ---
 
@@ -42,11 +42,13 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 
 ## Key Features / Öne Çıkan Özellikler
 
-### Real-Time VST2/VST3 Hosting & Audio Engine
-- **Per-Track Instrument + 4-Slot FX Chain (`AudioProcessorGraph`)**: Load any VST2 or VST3 instrument and up to 4 real-time effects per track with native plugin GUI windows, bypass toggles, live stereo metering, and full plugin preset/state persistence inside project files (`.tabio`).
-- **Cached VST Scanner & Manager**: Scans standard VST3/VST2 directories plus custom folders, or lets you load a specific `.vst3` / `.dll` file directly.
-- **WAV Audio Export (`Ctrl+E`)**: Render your song straight through your active VST instruments and FX chains to **16 / 24 / 32-bit WAV** (44.1–96 kHz), with both Fast Offline and **1x Real-Time** (Kontakt DFD-friendly) render modes, tail padding, and optional normalization.
-- **Guitar VST Articulation, Keyswitch & MPE Mapper**: Built-in 1:1 presets for **Orange Tree Evolution** (Velocity Ranges + MIDI Guitar per-string mode), **Impact Soundworks Shreddage 3** (TACT Keyswitches `C-1..A-1` & Velocity Split), **Ample Guitar**, and **Odin II**, plus **Full MPE Polyphonic Expression** (Master Ch 1 + isolated Member Ch 2–16 + MCM RPN 0,6 + automatic RPN 0,0 Pitch Bend Range up to `±48` semitones), CC#1 vibrato, and CC#64 let-ring mapping.
+### Real-Time VST2/VST3 Hosting, Built-in Studio DSP & Audio Engine
+- **Per-Track Instrument + 4-Slot Drag-and-Drop FX Chain (`AudioProcessorGraph`)**: Load any VST2/VST3 or **tab.io Built-in Studio** instrument and up to 4 real-time effects per track with native plugin GUI windows, **drag-and-drop FX slot reordering** (instant live audio rewiring without unloading plugins or closing GUIs), bypass toggles, live stereo metering, and full preset/state persistence inside project files (`.tabio`).
+- **Built-in Ableton-Style 8-Pad Drum Rack (`tab.io Drum Rack`)**: Paginated **4 pages × 8 pads (32 pads)** sampler instrument mapped directly to Drum TAB numbers (`TAB 35`–`TAB 75`), featuring an integrated **Ableton-style Left Sample Browser** with **Hover-to-Preview** (LRU-cached 0 ms instant audition), persistent folder bookmarks, live search, **drag-and-drop from Browser or Windows Explorer directly onto any pad**, Simpler-style waveform viewer, per-pad Volume / Pan / Pitch / Decay / Velocity / Mute / Solo / Hi-Hat Choke Groups, and `.tkit` custom kit Save/Load.
+- **Built-in `Warmolate` One-Knob Guitar Tone Warmer**: Zero-latency, auto-gain compensated boutique analog warmer DSP (Class-A tube/transformer 2nd-harmonic bloom, optical pick-click softener, Pultec-style 215 Hz low-mid warmth, digital fizz tamer, and silky tape roll-off) ready in any FX slot with 1 click.
+- **Cached VST Scanner & Manager**: Scans standard VST3/VST2 directories plus custom folders, pins Built-in Studio plugins to the top, or lets you load a specific `.vst3` / `.dll` file directly.
+- **WAV Audio Export (`Ctrl+E`)**: Render your song straight through your active VST & Built-in instruments/FX chains to **16 / 24 / 32-bit WAV** (44.1–96 kHz), with both Fast Offline and **1x Real-Time** (Kontakt DFD-friendly) render modes, tail padding, and optional normalization.
+- **Guitar VST Articulation, Keyswitch & MPE Mapper**: Verified 1:1 presets for **Impact Soundworks Shreddage 3.5** (*6-String Telos/Stratus/Rogue `C0/C#0`*, *7/8-String Hydra/Argent/Serpent `C-1/C#-1`*, *Velocity Split*, *Power Chords*, and *Bass*), **Ample Sound** (*Ample Guitar Electric/Acoustic `C0..F0`*, *Ample Metal Eclipse*, *Ample Metal Hellrazer 9-String*, *Ample Bass*), **Orange Tree Evolution** (Velocity Ranges + MIDI Guitar per-string mode), and **Odin II** — complete with **live `Test` keyswitch audition buttons**, **`KS -1/+1 Oct`** octave shift, tempo-independent 10 ms keyswitch lead time, and **Full MPE Polyphonic Expression** (`±48` semitones).
 - **Editable Drum MIDI Register & 12 Built-In Presets**: Customize every drum piece's output MIDI note with live VST pad auditioning, plus 1-click presets for **General MIDI (Default)**, **GetGood Drums Native (Invasion / P4 / Matt Halpern)**, **GetGood Drums M&M / OKW**, **Soundblind Drums Counterkit**, **6 MixWave Drum Libraries** (Gojira I & II, Sleep Token II, Jay Weinberg / Lorna Shore, Luke Holland / Royster / Pridgen, Turnstile Daniel Fang, Brooks Wackerman / Mike Mangini), **Superior Drummer 3 / EZdrummer**, and **Addictive Drums 2**.
 
 ### Guitar Pro-Style Dual Score Editor (Standard Notation + TAB + Drums)
@@ -94,7 +96,7 @@ Grab the latest pre-built Windows x64 binary directly from the **[Releases](http
 | `Shift + Arrows` / Drag | Select multi-beat or multi-measure range |
 | `Ctrl + C` / `Ctrl + X` / `Ctrl + V` | Copy / Cut / Paste selection |
 | `Ctrl + Shift + C` | Copy selection across **all tracks** (paste with `Ctrl + V`) |
-| `C` | Repeat / duplicate current beat to next empty slot (never overwrites existing notes) |
+| `C` | Repeat / duplicate current beat cleanly to the unwritten end of the measure (never overwrites existing notes or interior rests) |
 | `Space` / `Shift + Space` | Play–Pause / Stop |
 | `+` / `-` | Shorten / lengthen note duration (`1/4` ↔ `1/8`, etc.) |
 | `.` / `/` / `R` | Dotted note / Triplet / Rest |

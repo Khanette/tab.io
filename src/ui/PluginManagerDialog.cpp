@@ -23,14 +23,16 @@ PluginManagerComponent::PluginManagerComponent(VstHostManager& manager,
     setupFilter(instBtn, FilterMode::Instruments);
     setupFilter(fxBtn, FilterMode::Effects);
 
-    formatCombo.addItem("VST2 + VST3", 1);
-    formatCombo.addItem("VST3 Only", 2);
-    formatCombo.addItem("VST2 (.dll) Only", 3);
+    formatCombo.addItem("All (Built-in + VST)", 1);
+    formatCombo.addItem("Built-in Only", 2);
+    formatCombo.addItem("VST3 Only", 3);
+    formatCombo.addItem("VST2 (.dll) Only", 4);
     formatCombo.setSelectedId(1, juce::dontSendNotification);
     formatCombo.onChange = [this]() {
         int id = formatCombo.getSelectedId();
-        formatFilter = (id == 2) ? FormatFilter::VST3Only
-                     : ((id == 3) ? FormatFilter::VST2Only : FormatFilter::Both);
+        formatFilter = (id == 2) ? FormatFilter::BuiltInOnly
+                     : ((id == 3) ? FormatFilter::VST3Only
+                     : ((id == 4) ? FormatFilter::VST2Only : FormatFilter::Both));
         rebuildFilteredList();
     };
     addAndMakeVisible(formatCombo);
@@ -120,19 +122,25 @@ void PluginManagerComponent::rebuildFilteredList() {
     for (const auto& t : allTypes) {
         if (filterMode == FilterMode::Instruments && !t.isInstrument) continue;
         if (filterMode == FilterMode::Effects && t.isInstrument) continue;
+        if (formatFilter == FormatFilter::BuiltInOnly && !t.pluginFormatName.equalsIgnoreCase("Built-in")) continue;
         if (formatFilter == FormatFilter::VST3Only && !t.pluginFormatName.equalsIgnoreCase("VST3")) continue;
         if (formatFilter == FormatFilter::VST2Only && !t.pluginFormatName.equalsIgnoreCase("VST")) continue;
 
         if (q.isNotEmpty()) {
             if (!t.name.toLowerCase().contains(q)
                 && !t.manufacturerName.toLowerCase().contains(q)
-                && !t.pluginFormatName.toLowerCase().contains(q))
+                && !t.pluginFormatName.toLowerCase().contains(q)
+                && !t.category.toLowerCase().contains(q))
                 continue;
         }
         filtered.add(t);
     }
 
     std::sort(filtered.begin(), filtered.end(), [](const juce::PluginDescription& a, const juce::PluginDescription& b) {
+        bool aBuiltIn = a.pluginFormatName.equalsIgnoreCase("Built-in");
+        bool bBuiltIn = b.pluginFormatName.equalsIgnoreCase("Built-in");
+        if (aBuiltIn != bBuiltIn)
+            return aBuiltIn; // Always pin tab.io Built-in Studio FX to the top!
         return a.name.compareIgnoreCase(b.name) < 0;
     });
 
@@ -242,24 +250,26 @@ void PluginManagerComponent::paintListBoxItem(int row, juce::Graphics& g, int wi
     g.fillAll(selected ? theme::accentBlue.withAlpha(0.35f)
                        : (row % 2 == 0 ? theme::bgPanel : theme::bgPanel.brighter(0.04f)));
 
+    bool isBuiltIn = desc.pluginFormatName.equalsIgnoreCase("Built-in");
     bool isVst3 = desc.pluginFormatName.equalsIgnoreCase("VST3");
-    juce::String badge = isVst3
-        ? (desc.isInstrument ? "VST3i" : "VST3")
-        : (desc.isInstrument ? "VST2i" : "VST2");
+    juce::String badge = isBuiltIn ? "BUILT-IN"
+        : (isVst3 ? (desc.isInstrument ? "VST3i" : "VST3")
+                  : (desc.isInstrument ? "VST2i" : "VST2"));
 
-    juce::Colour pillCol = desc.isInstrument
-        ? (isVst3 ? theme::accentGreen : theme::accentCyan)
-        : (isVst3 ? theme::accentAmber : juce::Colour(0xfff97316));
+    juce::Colour pillCol = isBuiltIn
+        ? (desc.isInstrument ? theme::accentGreen : juce::Colour(0xfff59e0b))
+        : (desc.isInstrument ? (isVst3 ? theme::accentGreen : theme::accentCyan)
+                             : (isVst3 ? theme::accentAmber : juce::Colour(0xfff97316)));
 
-    g.setColour(pillCol.withAlpha(0.22f));
-    g.fillRoundedRectangle(8.0f, 6.0f, 52.0f, static_cast<float>(height - 12), 4.0f);
+    g.setColour(pillCol.withAlpha(isBuiltIn ? 0.28f : 0.22f));
+    g.fillRoundedRectangle(8.0f, 6.0f, 60.0f, static_cast<float>(height - 12), 4.0f);
     g.setColour(pillCol);
-    g.setFont(juce::Font(10.5f, juce::Font::bold));
-    g.drawText(badge, 8, 6, 52, height - 12, juce::Justification::centred);
+    g.setFont(juce::Font(10.0f, juce::Font::bold));
+    g.drawText(badge, 8, 6, 60, height - 12, juce::Justification::centred);
 
-    g.setColour(theme::textPrimary);
+    g.setColour(isBuiltIn ? juce::Colour(0xfffef3c7) : theme::textPrimary);
     g.setFont(juce::Font(13.0f, juce::Font::bold));
-    g.drawText(desc.name, 70, 0, width - 270, height, juce::Justification::centredLeft, true);
+    g.drawText(desc.name, 76, 0, width - 276, height, juce::Justification::centredLeft, true);
 
     g.setColour(theme::textSecondary);
     g.setFont(juce::Font(11.5f));

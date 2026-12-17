@@ -13,7 +13,7 @@ class PluginManagerComponent : public juce::Component,
                                public juce::ListBoxModel {
 public:
     enum class FilterMode { All = 0, Instruments, Effects };
-    enum class FormatFilter { Both = 0, VST3Only, VST2Only };
+    enum class FormatFilter { Both = 0, BuiltInOnly, VST3Only, VST2Only };
 
     PluginManagerComponent(VstHostManager& manager,
                            FilterMode initialFilter,

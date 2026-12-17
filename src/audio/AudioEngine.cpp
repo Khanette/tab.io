@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "BuiltInFx.h"
 #include <cmath>
 #include <algorithm>
 #include <chrono>
@@ -618,18 +619,47 @@ std::shared_ptr<AudioEngine::CompiledTimeline> AudioEngine::compileSong(const So
                             noteDurQ = std::max(0.05, noteEndQ - noteStartQ);
                         }
 
-                        // Keyswitch emission: Non-Latching (held across NoteOn — Evolution default) vs Latching
+                        // Keyswitch emission: Non-Latching (held across NoteOn — Evolution) vs Latching (Shreddage 3.5 / Ample Sound)
+                        // Tempo-independent ~10 ms lead so Kontakt KSP / TACT & Ample Sound ALWAYS process KS before NoteOn,
+                        // even at Measure 1 Beat 1, high BPMs (200+), or on any measure boundary when seeking/looping!
                         if (!track.isPercussion && desiredKs >= 0 && desiredKs <= 127) {
-                            if (art.nonLatchingKeyswitches) {
-                                double ksOnQ = std::max(0.0, noteStartQ - 0.015);
-                                double ksOffQ = std::min(tl->totalQuarters, noteStartQ + std::min(noteDurQ * 0.65, 0.14));
-                                events.push_back({ ksOnQ, juce::MidiMessage::noteOn(ch, desiredKs, static_cast<juce::uint8>(100)), 0 });
-                                events.push_back({ ksOffQ, juce::MidiMessage::noteOff(ch, desiredKs), 4 });
-                            } else if (desiredKs != lastKeyswitchSent[static_cast<size_t>(std::clamp(ch - 1, 0, 15))]) {
-                                double ksOnQ = std::max(0.0, noteStartQ - 0.015);
-                                events.push_back({ ksOnQ, juce::MidiMessage::noteOn(ch, desiredKs, static_cast<juce::uint8>(100)), 0 });
-                                events.push_back({ ksOnQ + 0.02, juce::MidiMessage::noteOff(ch, desiredKs), 1 });
-                                lastKeyswitchSent[static_cast<size_t>(std::clamp(ch - 1, 0, 15))] = desiredKs;
+                            const size_t chSlot = static_cast<size_t>(std::clamp(ch - 1, 0, 15));
+                            const double ksLeadQ   = std::clamp(0.010 * (measBpm / 60.0), 0.016, 0.060); // ~10 ms before NoteOn
+                            const double barMinGapQ = std::clamp(0.008 * (measBpm / 60.0), 0.010, 0.040); // ~8 ms at barline
+                            bool forceBarlineRefresh = (!art.nonLatchingKeyswitches && bIdx == 0 && nOrder == 0);
+                            bool shouldEmitKs = art.nonLatchingKeyswitches
+                                || forceBarlineRefresh
+                                || (desiredKs != lastKeyswitchSent[chSlot]);
+
+                            if (shouldEmitKs) {
+                                double ksFloorQ = (bIdx == 0) ? mStart : 0.0;
+                                double ksOnQ = noteStartQ - ksLeadQ;
+                                if (ksOnQ < ksFloorQ) {
+                                    ksOnQ = ksFloorQ;
+                                    if (noteStartQ < ksOnQ + barMinGapQ) {
+                                        noteStartQ = std::min(tl->totalQuarters - 0.01, ksOnQ + barMinGapQ);
+                                        noteEndQ = std::min(tl->totalQuarters, std::max(noteStartQ + 0.04, noteEndQ));
+                                        noteDurQ = std::max(0.04, noteEndQ - noteStartQ);
+                                    }
+                                }
+
+                                if (art.nonLatchingKeyswitches) {
+                                    double ksOffQ = std::min(tl->totalQuarters, noteStartQ + std::min(noteDurQ * 0.65, 0.14));
+                                    events.push_back({ ksOnQ, juce::MidiMessage::noteOn(ch, desiredKs, static_cast<juce::uint8>(100)), 0 });
+                                    events.push_back({ ksOffQ, juce::MidiMessage::noteOff(ch, desiredKs), 4 });
+                                } else {
+                                    // Crisp latching pulse held cleanly past NoteOn, released before any next note's KS
+                                    double ksHoldAfterQ = std::clamp(0.008 * (measBpm / 60.0), 0.010, 0.030);
+                                    double ksOffQ = std::min(tl->totalQuarters, noteStartQ + std::min(noteDurQ * 0.45, ksHoldAfterQ));
+                                    events.push_back({ ksOnQ, juce::MidiMessage::noteOn(ch, desiredKs, static_cast<juce::uint8>(100)), 0 });
+                                    events.push_back({ ksOffQ, juce::MidiMessage::noteOff(ch, desiredKs), 3 });
+                                    lastKeyswitchSent[chSlot] = desiredKs;
+                                }
+                            } else if (!art.nonLatchingKeyswitches && bIdx == 0 && noteStartQ < mStart + barMinGapQ) {
+                                // Keep subsequent chord tones in Measure Beat 1 aligned after the barline keyswitch
+                                noteStartQ = std::min(tl->totalQuarters - 0.01, mStart + barMinGapQ);
+                                noteEndQ = std::min(tl->totalQuarters, std::max(noteStartQ + 0.04, noteEndQ));
+                                noteDurQ = std::max(0.04, noteEndQ - noteStartQ);
                             }
                         }
 
@@ -875,8 +905,13 @@ void AudioEngine::openTrackInstrumentEditor(int trackIndex) {
     if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()))
         return;
     auto& chain = trackChains[static_cast<size_t>(trackIndex)];
-    if (chain.instrumentNode)
-        vstManager.openPluginWindow(chain.instrumentNode->getProcessor(), "VST3 Instrument: " + chain.instrumentName);
+    if (chain.instrumentNode) {
+        bool isBuiltIn = false;
+        if (auto* inst = dynamic_cast<juce::AudioPluginInstance*>(chain.instrumentNode->getProcessor()))
+            isBuiltIn = BuiltInFxRegistry::isBuiltInDescription(inst->getPluginDescription());
+        juce::String prefix = isBuiltIn ? "Built-in Instrument: " : "VST3 Instrument: ";
+        vstManager.openPluginWindow(chain.instrumentNode->getProcessor(), prefix + chain.instrumentName);
+    }
 }
 
 bool AudioEngine::hasTrackInstrument(int trackIndex) const {
@@ -958,6 +993,31 @@ bool AudioEngine::loadTrackFxById(int trackIndex, int fxSlot, const juce::String
     return true;
 }
 
+void AudioEngine::moveTrackFx(int trackIndex, int fromSlot, int toSlot) {
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()))
+        return;
+    if (fromSlot < 0 || fromSlot >= 4 || toSlot < 0 || toSlot >= 4 || fromSlot == toSlot)
+        return;
+
+    const juce::ScopedLock sl(deviceManager.getAudioCallbackLock());
+    auto& chain = trackChains[static_cast<size_t>(trackIndex)];
+    auto reorder = [fromSlot, toSlot](auto& arr) {
+        auto moved = std::move(arr[static_cast<size_t>(fromSlot)]);
+        if (fromSlot < toSlot) {
+            for (int i = fromSlot; i < toSlot; ++i)
+                arr[static_cast<size_t>(i)] = std::move(arr[static_cast<size_t>(i + 1)]);
+        } else {
+            for (int i = fromSlot; i > toSlot; --i)
+                arr[static_cast<size_t>(i)] = std::move(arr[static_cast<size_t>(i - 1)]);
+        }
+        arr[static_cast<size_t>(toSlot)] = std::move(moved);
+    };
+    reorder(chain.fxNodes);
+    reorder(chain.fxNames);
+    reorder(chain.fxBypassed);
+    rebuildTrackConnections(chain);
+}
+
 void AudioEngine::removeTrackFx(int trackIndex, int fxSlot) {
     if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size()) || fxSlot < 0 || fxSlot >= 4)
         return;
@@ -995,8 +1055,13 @@ void AudioEngine::openTrackFxEditor(int trackIndex, int fxSlot) {
         return;
     auto& chain = trackChains[static_cast<size_t>(trackIndex)];
     auto slotIdx = static_cast<size_t>(fxSlot);
-    if (chain.fxNodes[slotIdx])
-        vstManager.openPluginWindow(chain.fxNodes[slotIdx]->getProcessor(), "VST3 FX: " + chain.fxNames[slotIdx]);
+    if (chain.fxNodes[slotIdx]) {
+        bool isBuiltIn = false;
+        if (auto* inst = dynamic_cast<juce::AudioPluginInstance*>(chain.fxNodes[slotIdx]->getProcessor()))
+            isBuiltIn = BuiltInFxRegistry::isBuiltInDescription(inst->getPluginDescription());
+        juce::String prefix = isBuiltIn ? "Built-in FX: " : "VST3 FX: ";
+        vstManager.openPluginWindow(chain.fxNodes[slotIdx]->getProcessor(), prefix + chain.fxNames[slotIdx]);
+    }
 }
 
 juce::String AudioEngine::getTrackFxName(int trackIndex, int fxSlot) const {
@@ -1085,6 +1150,39 @@ void AudioEngine::restorePluginsFromSong(const Song& song) {
 void AudioEngine::play() {
     if (exportSessionActive.load(std::memory_order_acquire))
         return;
+
+    // Prime each track's active latching keyswitch when starting mid-song (e.g., Measure 3 Beat 2)
+    double startQ = playheadQuarter.load(std::memory_order_relaxed);
+    if (startQ > 1e-4) {
+        std::shared_ptr<CompiledTimeline> tl;
+        {
+            const juce::SpinLock::ScopedLockType sl(timelineLock);
+            tl = currentTimeline;
+        }
+        if (tl) {
+            double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+            int64_t nowSample = totalSamplesProcessed.load(std::memory_order_relaxed);
+            int64_t ksLen = static_cast<int64_t>(0.014 * sr);
+            const juce::SpinLock::ScopedLockType sl(auditionLock);
+            for (size_t t = 0; t < tl->trackEvents.size() && t < trackChains.size(); ++t) {
+                const auto& evs = tl->trackEvents[t];
+                const TimedMidiEvent* lastKs = nullptr;
+                for (const auto& ev : evs) {
+                    if (ev.quarterPos > startQ + 1e-6)
+                        break;
+                    if (ev.priority == 0 && ev.message.isNoteOn())
+                        lastKs = &ev;
+                }
+                if (lastKs != nullptr) {
+                    int ch = lastKs->message.getChannel();
+                    int ksNote = lastKs->message.getNoteNumber();
+                    pendingAudition.push_back({ static_cast<int>(t), juce::MidiMessage::noteOn(ch, ksNote, static_cast<juce::uint8>(100)), nowSample });
+                    pendingAudition.push_back({ static_cast<int>(t), juce::MidiMessage::noteOff(ch, ksNote), nowSample + ksLen });
+                }
+            }
+        }
+    }
+
     lastMetronomeBeatIndex = -1;
     playing.store(true, std::memory_order_relaxed);
 }
@@ -1220,14 +1318,18 @@ void AudioEngine::auditionNote(int trackIndex, const Track& track, const Note& n
     int64_t durSamples = static_cast<int64_t>(std::max(0.08, durationSec) * sr);
 
     const juce::SpinLock::ScopedLockType sl(auditionLock);
+    int64_t ksLeadSamples = static_cast<int64_t>(0.006 * sr); // ~6 ms lead so Kontakt TACT & Ample register KS reliably
+    int64_t noteOnSmp = nowSample + ((!track.isPercussion && ks >= 0 && ks <= 127) ? ksLeadSamples : 48);
     if (!track.isPercussion && ks >= 0 && ks <= 127) {
         pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, ks, static_cast<juce::uint8>(100)), nowSample });
-        int64_t ksHold = art.nonLatchingKeyswitches ? std::min<int64_t>(durSamples / 2, static_cast<int64_t>(0.12 * sr)) : 256;
-        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ks), nowSample + std::max<int64_t>(256, ksHold) });
+        int64_t ksHold = art.nonLatchingKeyswitches
+            ? std::min<int64_t>(durSamples / 2, static_cast<int64_t>(0.12 * sr))
+            : static_cast<int64_t>(0.018 * sr);
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ks), nowSample + std::max<int64_t>(ksLeadSamples + 256, ksHold) });
     }
     pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, 8192), nowSample });
-    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), nowSample + 48 });
-    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, midiNote), nowSample + durSamples });
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), noteOnSmp });
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, midiNote), noteOnSmp + durSamples });
 }
 
 void AudioEngine::auditionBendNote(int trackIndex, const Track& track, const Note& note, double durationSec) {
@@ -1357,6 +1459,8 @@ void AudioEngine::auditionBeat(int trackIndex, const Track& track, const Beat& b
     int64_t durSamples = static_cast<int64_t>(std::max(0.55, totalSweepSec + 0.40) * sr);
 
     const juce::SpinLock::ScopedLockType sl(auditionLock);
+    std::array<int, 16> lastAuditionKs;
+    lastAuditionKs.fill(-999);
     for (int nOrder = 0; nOrder < noteCount; ++nOrder) {
         const auto& note = beat.notes[static_cast<size_t>(sweepLowToHigh ? (noteCount - 1 - nOrder) : nOrder)];
         int ch = (!track.isPercussion && art.midiGuitarModePerString)
@@ -1390,13 +1494,22 @@ void AudioEngine::auditionBeat(int trackIndex, const Track& track, const Beat& b
         int64_t startSmp = baseSample + offsetSamples;
 
         int ks = art.resolveKeyswitch(note, false, false);
+        int64_t ksLeadSamples = static_cast<int64_t>(0.006 * sr);
+        int64_t noteOnSmp = startSmp + ((!track.isPercussion && ks >= 0 && ks <= 127) ? ksLeadSamples : 48);
         if (!track.isPercussion && ks >= 0 && ks <= 127) {
-            pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, ks, static_cast<juce::uint8>(100)), startSmp });
-            pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ks), startSmp + 2048 });
+            const size_t chSlot = static_cast<size_t>(std::clamp(ch - 1, 0, 15));
+            if (art.nonLatchingKeyswitches || ks != lastAuditionKs[chSlot]) {
+                pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, ks, static_cast<juce::uint8>(100)), startSmp });
+                int64_t ksHold = art.nonLatchingKeyswitches
+                    ? std::min<int64_t>(durSamples / 2, static_cast<int64_t>(0.12 * sr))
+                    : static_cast<int64_t>(0.018 * sr);
+                pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ks), startSmp + std::max<int64_t>(ksLeadSamples + 256, ksHold) });
+                lastAuditionKs[chSlot] = ks;
+            }
         }
         pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, 8192), startSmp });
-        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), startSmp + 48 });
-        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, midiNote), startSmp + durSamples });
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, midiNote, static_cast<juce::uint8>(vel)), noteOnSmp });
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, midiNote), noteOnSmp + durSamples });
     }
 }
 
@@ -1415,6 +1528,30 @@ void AudioEngine::auditionRawMidiNote(int trackIndex, int midiChannel, int midiN
     const juce::SpinLock::ScopedLockType sl(auditionLock);
     pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, mn, static_cast<juce::uint8>(vel)), nowSample + 16 });
     pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, mn), nowSample + durSamples });
+}
+
+void AudioEngine::auditionKeyswitchTest(int trackIndex, int midiChannel, int ksMidiNote, int testPlayMidiNote, int testVelocity, bool nonLatching) {
+    if (exportSessionActive.load(std::memory_order_acquire)) return;
+    if (trackIndex < 0 || trackIndex >= static_cast<int>(trackChains.size())) return;
+    if (!hasTrackInstrument(trackIndex)) return;
+
+    int ch = std::clamp(midiChannel, 1, 16);
+    int playNote = std::clamp(testPlayMidiNote, 0, 127);
+    int vel = std::clamp(testVelocity, 1, 127);
+    double sr = std::max(8000.0, currentSampleRate.load(std::memory_order_relaxed));
+    int64_t nowSample = totalSamplesProcessed.load(std::memory_order_relaxed);
+    int64_t ksLeadSamples = static_cast<int64_t>(0.012 * sr); // 12 ms lead before test note
+    int64_t noteDurSamples = static_cast<int64_t>(0.42 * sr);
+
+    const juce::SpinLock::ScopedLockType sl(auditionLock);
+    if (ksMidiNote >= 0 && ksMidiNote <= 127) {
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, ksMidiNote, static_cast<juce::uint8>(100)), nowSample });
+        int64_t ksHold = nonLatching ? static_cast<int64_t>(0.18 * sr) : static_cast<int64_t>(0.028 * sr);
+        pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, ksMidiNote), nowSample + ksHold });
+    }
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::pitchWheel(ch, 8192), nowSample });
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOn(ch, playNote, static_cast<juce::uint8>(vel)), nowSample + ksLeadSamples });
+    pendingAudition.push_back({ trackIndex, juce::MidiMessage::noteOff(ch, playNote), nowSample + ksLeadSamples + noteDurSamples });
 }
 
 void AudioEngine::panicAllNotesOff() {

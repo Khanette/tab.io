@@ -211,6 +211,56 @@ MainComponent::MainComponent()
     inspectorPanel.onRequestLoadPlugin = [this](int trackIdx, bool isInst, int fxSlot) {
         openPluginBrowser(trackIdx, isInst, fxSlot, true);
     };
+    inspectorPanel.onQuickLoadInstrument = [this](int trackIdx, const juce::PluginDescription& desc) {
+        if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+        juce::String err;
+        if (audioEngine.loadTrackInstrument(trackIdx, desc, err)) {
+            markDocumentDirty();
+            inspectorPanel.refreshDisplay();
+            syncAllUiFromCursor();
+            setStatusMessage(i18n::tr("Built-in Instrument loaded: ", "Dahili Enstrüman yüklendi: ") + desc.name);
+            audioEngine.openTrackInstrumentEditor(trackIdx);
+        } else {
+            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                i18n::tr("Instrument Load Error", "Enstrüman Yükleme Hatası"), err);
+        }
+    };
+    inspectorPanel.onQuickLoadFx = [this](int trackIdx, int fxSlot, const juce::PluginDescription& desc) {
+        if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+        juce::String err;
+        if (audioEngine.loadTrackFx(trackIdx, fxSlot, desc, err)) {
+            markDocumentDirty();
+            inspectorPanel.refreshDisplay();
+            syncAllUiFromCursor();
+            setStatusMessage(i18n::tr("Built-in FX loaded: ", "Dahili FX yüklendi: ") + desc.name);
+            audioEngine.openTrackFxEditor(trackIdx, fxSlot);
+        } else {
+            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                i18n::tr("FX Load Error", "FX Yükleme Hatası"), err);
+        }
+    };
+    inspectorPanel.onMoveFxRequested = [this](int trackIdx, int fromSlot, int toSlot) {
+        if (trackIdx < 0 || trackIdx >= static_cast<int>(song.tracks.size())) return;
+        if (fromSlot < 0 || fromSlot >= 4 || toSlot < 0 || toSlot >= 4 || fromSlot == toSlot) return;
+
+        audioEngine.moveTrackFx(trackIdx, fromSlot, toSlot);
+        auto& fxList = song.tracks[static_cast<size_t>(trackIdx)].fxPlugins;
+        if (fxList.size() < 4) fxList.resize(4);
+        auto moved = std::move(fxList[static_cast<size_t>(fromSlot)]);
+        if (fromSlot < toSlot) {
+            for (int i = fromSlot; i < toSlot; ++i)
+                fxList[static_cast<size_t>(i)] = std::move(fxList[static_cast<size_t>(i + 1)]);
+        } else {
+            for (int i = fromSlot; i > toSlot; --i)
+                fxList[static_cast<size_t>(i)] = std::move(fxList[static_cast<size_t>(i - 1)]);
+        }
+        fxList[static_cast<size_t>(toSlot)] = std::move(moved);
+
+        markDocumentDirty();
+        inspectorPanel.refreshDisplay();
+        setStatusMessage(i18n::tr("FX moved: Slot ", "FX taşındı: Slot ") + juce::String(fromSlot + 1)
+                         + " -> Slot " + juce::String(toSlot + 1));
+    };
     inspectorPanel.onOpenArticulationDialog = [this](int trackIdx) {
         openArticulationMapper(trackIdx);
     };
@@ -1280,6 +1330,21 @@ void MainComponent::openArticulationMapper(int trackIdx) {
                     safeThis->pushUndoSnapshot();
                     safeThis->audioEngine.updateTimeline(safeThis->song);
                     safeThis->inspectorPanel.refreshDisplay();
+                }
+            },
+            [safeThis, trackId](int ksMidiNote, int testVelocity, bool nonLatching) {
+                if (!safeThis) return;
+                int idx = safeThis->findTrackIndexById(trackId);
+                if (idx >= 0 && idx < static_cast<int>(safeThis->song.tracks.size())) {
+                    if (safeThis->audioEngine.hasTrackInstrument(idx)) {
+                        const auto& t = safeThis->song.tracks[static_cast<size_t>(idx)];
+                        int lowestStr = std::max(0, t.getStringCount() - 1);
+                        int playMidi = std::clamp(t.getMidiNoteFor(lowestStr, 0) + t.articulation.midiOctaveOffset * 12, 0, 127);
+                        safeThis->audioEngine.auditionKeyswitchTest(idx, t.midiChannel, ksMidiNote, playMidi, testVelocity, nonLatching);
+                    } else {
+                        safeThis->setStatusMessage(i18n::tr("Load a VST instrument (e.g. Kontakt / Shreddage / Ample) to test keyswitches live.",
+                                                            "Keyswitchleri canlı test etmek için bir VST enstrümanı (ör. Kontakt / Shreddage / Ample) yükleyin."));
+                    }
                 }
             });
         opts.content.setOwned(comp);

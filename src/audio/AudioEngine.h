@@ -79,6 +79,7 @@ public:
 
     bool loadTrackFx(int trackIndex, int fxSlot, const juce::PluginDescription& desc, juce::String& errorOut);
     bool loadTrackFxById(int trackIndex, int fxSlot, const juce::String& fileOrId, const juce::String& stateBase64, juce::String& errorOut);
+    void moveTrackFx(int trackIndex, int fromSlot, int toSlot);
     void removeTrackFx(int trackIndex, int fxSlot);
     void setTrackFxBypassed(int trackIndex, int fxSlot, bool bypassed);
     bool isTrackFxBypassed(int trackIndex, int fxSlot) const;
@@ -112,6 +113,7 @@ public:
     void auditionBendNote(int trackIndex, const Track& track, const Note& note, double durationSec = 1.25);
     void auditionBeat(int trackIndex, const Track& track, const Beat& beat);
     void auditionRawMidiNote(int trackIndex, int midiChannel, int midiNote, int velocity = 110, double durationSec = 0.35);
+    void auditionKeyswitchTest(int trackIndex, int midiChannel, int ksMidiNote, int testPlayMidiNote, int testVelocity, bool nonLatching);
     void panicAllNotesOff();
 
     // Level metering

@@ -224,12 +224,20 @@ TrackPropertiesDialogComponent::TrackPropertiesDialogComponent(
     artPresetCombo.addItem("Orange Tree Evolution (Velocity + Legato)", 2);
     artPresetCombo.addItem("Orange Tree Evolution (MIDI Guitar Ch 1-6 + KS)", 3);
     artPresetCombo.addItem("Orange Tree Evolution Bass", 4);
-    artPresetCombo.addItem("Shreddage 3 (TACT Keyswitches C-1..A-1 + Legato)", 5);
-    artPresetCombo.addItem("Shreddage 3 (TACT Velocity Split + KS)", 6);
-    artPresetCombo.addItem("Ample Guitar (Keyswitches C0-G0)", 7);
-    artPresetCombo.addItem("Odin II / Metal Guitar", 8);
-    artPresetCombo.addItem("Standard (Pitch Bend + CC)", 9);
-    artPresetCombo.addItem("Oud / Ud (Kontakt +1 Oct, Natural Dynamics)", 10);
+    artPresetCombo.addItem("Shreddage 3.5 - 6-String (Telos/Stratus/Rogue: KS C0/C#0)", 5);
+    artPresetCombo.addItem("Shreddage 3.5 - 6-String Vel Split (C0: 1-58 PM / 64-119 Sus)", 6);
+    artPresetCombo.addItem("Shreddage 3.5 - 7/8-String (Hydra/Argent/Serpent: KS C-1/C#-1)", 7);
+    artPresetCombo.addItem("Shreddage 3.5 - 7/8-String Vel Split (C-1: 1-58 PM / 64-119 Sus)", 8);
+    artPresetCombo.addItem("Shreddage 3.5 - Power Chords 6-String (D#0 Sus / E0 PM)", 9);
+    artPresetCombo.addItem("Shreddage 3.5 Bass (Abyss / Precision - KS C-1/C#-1)", 10);
+    artPresetCombo.addItem("Ample Guitar Electric (AGP/AGG/AGF/AGTC - C0..F0)", 11);
+    artPresetCombo.addItem("Ample Guitar Acoustic (AGM/AGT/AGL/AGH - C0..F0)", 12);
+    artPresetCombo.addItem("Ample Metal Eclipse (AME - C0..F0, Tight PM)", 13);
+    artPresetCombo.addItem("Ample Metal Hellrazer (AMH 9-String - C-1..F-1)", 14);
+    artPresetCombo.addItem("Ample Bass (ABP/ABJ/ABY/AMR - C-1..F-1)", 15);
+    artPresetCombo.addItem("Odin II / Metal Guitar", 16);
+    artPresetCombo.addItem("Standard (Pitch Bend + CC)", 17);
+    artPresetCombo.addItem("Oud / Ud (Kontakt +1 Oct, Natural Dynamics)", 18);
     artPresetCombo.setSelectedId(1, juce::dontSendNotification);
 
     drumNoteHint.setFont(juce::Font(11.5f));
@@ -357,15 +365,23 @@ Track TrackPropertiesDialogComponent::buildUpdatedTrack() const {
         out.capo = static_cast<int>(capoSlider.getValue());
         out.fretCount = static_cast<int>(fretsSlider.getValue());
         switch (artPresetCombo.getSelectedId()) {
-            case 2: out.articulation = ArticulationMap::createOrangeTreeEvolutionVelocity(); break;
-            case 3: out.articulation = ArticulationMap::createOrangeTreeEvolutionMidiGuitar(); break;
-            case 4: out.articulation = ArticulationMap::createOrangeTreeEvolutionBass(); break;
-            case 5: out.articulation = ArticulationMap::createShreddage3(); break;
-            case 6: out.articulation = ArticulationMap::createShreddage3Velocity(); break;
-            case 7: out.articulation = ArticulationMap::createAmpleGuitar(); break;
-            case 8: out.articulation = ArticulationMap::createOdinII(); break;
-            case 9: out.articulation = ArticulationMap::createStandard(); break;
-            case 10: out.articulation = ArticulationMap::createOud(); break;
+            case 2:  out.articulation = ArticulationMap::createOrangeTreeEvolutionVelocity(); break;
+            case 3:  out.articulation = ArticulationMap::createOrangeTreeEvolutionMidiGuitar(); break;
+            case 4:  out.articulation = ArticulationMap::createOrangeTreeEvolutionBass(); break;
+            case 5:  out.articulation = ArticulationMap::createShreddage35Factory(); break;
+            case 6:  out.articulation = ArticulationMap::createShreddage35VelSplit6Str(); break;
+            case 7:  out.articulation = ArticulationMap::createShreddage35Keyswitch(); break;
+            case 8:  out.articulation = ArticulationMap::createShreddage35VelSplit8Str(); break;
+            case 9:  out.articulation = ArticulationMap::createShreddage35PowerChords(); break;
+            case 10: out.articulation = ArticulationMap::createShreddage35Bass(); break;
+            case 11: out.articulation = ArticulationMap::createAmpleGuitarElectric(); break;
+            case 12: out.articulation = ArticulationMap::createAmpleGuitarAcoustic(); break;
+            case 13: out.articulation = ArticulationMap::createAmpleMetalEclipse(); break;
+            case 14: out.articulation = ArticulationMap::createAmpleMetalHellrazer(); break;
+            case 15: out.articulation = ArticulationMap::createAmpleBass(); break;
+            case 16: out.articulation = ArticulationMap::createOdinII(); break;
+            case 17: out.articulation = ArticulationMap::createStandard(); break;
+            case 18: out.articulation = ArticulationMap::createOud(); break;
             default: break;
         }
     }

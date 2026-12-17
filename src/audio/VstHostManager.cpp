@@ -1,4 +1,5 @@
 #include "VstHostManager.h"
+#include "BuiltInFx.h"
 #include <set>
 #if JUCE_WINDOWS
  #include <windows.h>
@@ -541,6 +542,13 @@ std::unique_ptr<juce::AudioPluginInstance> VstHostManager::createPluginInstance(
     double sampleRate,
     int blockSize,
     juce::String& errorOut) {
+    if (BuiltInFxRegistry::isBuiltInDescription(desc)) {
+        auto inst = BuiltInFxRegistry::createInstance(desc.fileOrIdentifier, sampleRate, blockSize);
+        if (!inst)
+            errorOut = "Dahili FX bulunamadi: " + desc.name;
+        return inst;
+    }
+
     auto prevCwd = juce::File::getCurrentWorkingDirectory();
     juce::File pluginFile(desc.fileOrIdentifier);
     auto parentDir = pluginFile.getParentDirectory();
@@ -563,6 +571,13 @@ std::unique_ptr<juce::AudioPluginInstance> VstHostManager::createPluginByIdentif
     double sampleRate,
     int blockSize,
     juce::String& errorOut) {
+    if (BuiltInFxRegistry::isBuiltInIdentifier(fileOrIdentifier)) {
+        auto inst = BuiltInFxRegistry::createInstance(fileOrIdentifier, sampleRate, blockSize);
+        if (!inst)
+            errorOut = "Dahili FX bulunamadi: " + fileOrIdentifier;
+        return inst;
+    }
+
     std::unique_ptr<juce::PluginDescription> desc;
     {
         const juce::ScopedLock sl(listLock);
@@ -622,13 +637,16 @@ void VstHostManager::closeAllPluginWindows() {
 }
 
 juce::Array<juce::PluginDescription> VstHostManager::getAllPluginsSnapshot() const {
+    juce::Array<juce::PluginDescription> list = BuiltInFxRegistry::getAllDescriptions();
     const juce::ScopedLock sl(listLock);
-    return knownPlugins.getTypes();
+    for (const auto& t : knownPlugins.getTypes())
+        list.add(t);
+    return list;
 }
 
 juce::Array<juce::PluginDescription> VstHostManager::getInstruments() const {
+    juce::Array<juce::PluginDescription> list = BuiltInFxRegistry::getInstrumentDescriptions();
     const juce::ScopedLock sl(listLock);
-    juce::Array<juce::PluginDescription> list;
     for (const auto& t : knownPlugins.getTypes()) {
         if (t.isInstrument)
             list.add(t);
@@ -637,8 +655,8 @@ juce::Array<juce::PluginDescription> VstHostManager::getInstruments() const {
 }
 
 juce::Array<juce::PluginDescription> VstHostManager::getEffects() const {
+    juce::Array<juce::PluginDescription> list = BuiltInFxRegistry::getDescriptions();
     const juce::ScopedLock sl(listLock);
-    juce::Array<juce::PluginDescription> list;
     for (const auto& t : knownPlugins.getTypes()) {
         if (!t.isInstrument)
             list.add(t);

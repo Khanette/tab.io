@@ -58,6 +58,10 @@ target_sources(tab_io PRIVATE
     src/model/AiTabComposer.cpp
     src/audio/VstHostManager.h
     src/audio/VstHostManager.cpp
+    src/audio/BuiltInFx.h
+    src/audio/BuiltInFx.cpp
+    src/audio/DrumRack.h
+    src/audio/DrumRack.cpp
     src/audio/TrackAudioNode.h
     src/audio/TrackAudioNode.cpp
     src/audio/AudioEngine.h

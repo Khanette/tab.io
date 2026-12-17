@@ -223,6 +223,7 @@ int ArticulationMap::resolveKeyswitch(const Note& note, bool isHopoTarget, bool 
     if (note.harmonicType == HarmonicType::Pinch && pinchHarmonicKeyswitch >= 0) return pinchHarmonicKeyswitch;
     if (note.harmonicType != HarmonicType::None && harmonicKeyswitch >= 0) return harmonicKeyswitch;
     if ((isSlideTarget
+         || (useNativeLegatoSlide && (note.slideType == SlideType::LegatoSlide || note.slideType == SlideType::ShiftSlide))
          || note.slideType == SlideType::SlideInBelow || note.slideType == SlideType::SlideInAbove
          || note.slideType == SlideType::SlideOutDown || note.slideType == SlideType::SlideOutUp)
         && slideKeyswitch >= 0)
@@ -293,70 +294,238 @@ ArticulationMap ArticulationMap::createStandard() {
 }
 
 ArticulationMap ArticulationMap::createAmpleGuitar() {
+    return createAmpleGuitarElectric();
+}
+
+ArticulationMap ArticulationMap::createAmpleGuitarElectric() {
+    // Official Ample Sound 6-String Electric Guitar Keyswitches (Middle C = C3 = MIDI 60, Low E1 = MIDI 40)
+    // AGP, AGG, AGF, AGTC, AGSC, AGVC, AGSH:
+    //   C0 (24) = Sustain (Vel 1-126; Vel 127 = Pop/Accent)
+    //   C#0 (25) = Natural Harmonic (Vel 127 = Artificial/Pinch Harmonic)
+    //   D0 (26) = Palm Mute (Vel controls mute depth; very low Vel 1-20 = Dead/Muted note)
+    //   D#0 (27) = Slide In & Slide Out (SIO)
+    //   E0 (28) = Legato Slide (LS — overlapping notes)
+    //   F0 (29) = Hammer-On & Pull-Off (HP — overlapping notes)
     ArticulationMap m = createStandard();
-    m.presetName = "Ample Guitar (Keyswitches C0-G0)";
+    m.presetName = "Ample Guitar Electric (AGP/AGG/AGF/AGTC - C0..F0)";
     m.pitchBendRangeSemitones = 2;
+    m.midiOctaveOffset = 0;
+    m.useVelocityArticulationRanges = true;
+    m.nonLatchingKeyswitches = false;      // Ample Sound keyswitches latch
+    m.useNativeLegatoHopo = true;          // Overlapping notes + F0 trigger genuine HO/PO
+    m.useNativeLegatoSlide = true;         // Overlapping notes + E0 trigger genuine Poly Legato Slide
+    m.midiGuitarModePerString = false;
+    m.useSustainPedalForLetRing = true;    // CC#64 Sustain Pedal supported
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 20;   // Low-velocity D0 triggers tight percussive dead note
+    m.palmMuteVelMin = 28;   m.palmMuteVelMax = 96;   // Expressive palm mute tightness on D0
+    m.sustainVelMin  = 42;   m.sustainVelMax  = 124;  // Stays < 127 so loud sustains never trigger accidental Pop
+    m.squealVelMin   = 127;  m.squealVelMax   = 127;  // C#0 @ Vel 127 triggers Artificial/Pinch Harmonic
+    m.sustainKeyswitch       = 24;         // C0  (MIDI 24)
+    m.harmonicKeyswitch      = 25;         // C#0 (MIDI 25) -> Natural Harmonic
+    m.pinchHarmonicKeyswitch = 25;         // C#0 (MIDI 25) @ Vel 127 -> Artificial Harmonic
+    m.palmMuteKeyswitch      = 26;         // D0  (MIDI 26) -> Palm Mute
+    m.deadNoteKeyswitch      = 26;         // D0  (MIDI 26) @ Vel 1-20 -> Dead Note
+    m.slideKeyswitch         = 28;         // E0  (MIDI 28) -> Legato Slide
+    m.hammerOnKeyswitch      = 29;         // F0  (MIDI 29) -> Hammer-On / Pull-Off
+    m.strumSpreadQuarters    = 0.030f;
+    m.palmMuteGateFactor     = 0.54f;
+    m.deadNoteGateFactor     = 0.16f;
+    m.vibratoCC              = 1;
+    m.vibratoDepth           = 68;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createAmpleGuitarAcoustic() {
+    // Official Ample Sound Acoustic & Nylon Guitar Keyswitches (AGM, AGT, AGL, AGH, AGPF, AGT — C0..F0)
+    ArticulationMap m = createAmpleGuitarElectric();
+    m.presetName = "Ample Guitar Acoustic (AGM/AGT/AGL/AGH - C0..F0)";
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 18;
+    m.palmMuteVelMin = 30;   m.palmMuteVelMax = 90;
+    m.sustainVelMin  = 38;   m.sustainVelMax  = 122;
+    m.squealVelMin   = 127;  m.squealVelMax   = 127;
+    m.strumSpreadQuarters    = 0.036f;     // Natural acoustic chord brush sweep
+    m.palmMuteGateFactor     = 0.58f;
+    m.vibratoDepth           = 54;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createAmpleMetalEclipse() {
+    // Official Ample Metal Eclipse (AME — 6-string baritone/metal, C0..F0 = MIDI 24..29)
+    ArticulationMap m = createAmpleGuitarElectric();
+    m.presetName = "Ample Metal Eclipse (AME - C0..F0, Tight PM)";
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 20;
+    m.palmMuteVelMin = 26;   m.palmMuteVelMax = 88;   // Tighter metal palm-mute chug dynamics on D0
+    m.sustainVelMin  = 62;   m.sustainVelMax  = 124;  // High-gain punchy sustain range
+    m.squealVelMin   = 127;  m.squealVelMax   = 127;  // C#0 @ Vel 127 Artificial/Pinch Harmonic
+    m.strumSpreadQuarters    = 0.024f;
+    m.palmMuteGateFactor     = 0.46f;
+    m.deadNoteGateFactor     = 0.14f;
+    m.vibratoDepth           = 74;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createAmpleMetalHellrazer() {
+    // Official Ample Metal Hellrazer (AMH — 9-string down to C#0/F#0; keyswitches shift down 1 oct to C-1..F-1 = MIDI 12..17)
+    ArticulationMap m = createAmpleMetalEclipse();
+    m.presetName = "Ample Metal Hellrazer (AMH 9-String - C-1..F-1)";
+    m.sustainKeyswitch       = 12;         // C-1  (MIDI 12)
+    m.harmonicKeyswitch      = 13;         // C#-1 (MIDI 13) -> Natural Harmonic
+    m.pinchHarmonicKeyswitch = 13;         // C#-1 (MIDI 13) @ Vel 127 -> Artificial Harmonic
+    m.palmMuteKeyswitch      = 14;         // D-1  (MIDI 14) -> Palm Mute
+    m.deadNoteKeyswitch      = 14;         // D-1  (MIDI 14) @ Vel 1-20 -> Dead Note
+    m.slideKeyswitch         = 16;         // E-1  (MIDI 16) -> Legato Slide
+    m.hammerOnKeyswitch      = 17;         // F-1  (MIDI 17) -> Hammer-On / Pull-Off
+    m.palmMuteGateFactor     = 0.45f;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createAmpleBass() {
+    // Official Ample Bass (ABP, ABJ, ABY, ABU, AMR 5-String)
+    // Playable range starts at Low E1 (MIDI 28) / Low B0 (MIDI 23); keyswitches sit below at MIDI 12..17 (C0..F0 in C4=60 / C-1..F-1 in C3=60)
+    ArticulationMap m = createStandard();
+    m.presetName = "Ample Bass (ABP/ABJ/ABY/AMR - C-1..F-1)";
+    m.pitchBendRangeSemitones = 2;
+    m.midiOctaveOffset = 0;
+    m.useVelocityArticulationRanges = true;
+    m.nonLatchingKeyswitches = false;
     m.useNativeLegatoHopo = true;
-    m.sustainKeyswitch = 12;   // C0
-    m.harmonicKeyswitch = 13;  // C#0
-    m.palmMuteKeyswitch = 14;  // D0
-    m.slideKeyswitch = 15;     // D#0
-    m.hammerOnKeyswitch = 16;  // E0
-    m.deadNoteKeyswitch = 17;  // F0
-    m.palmMuteGateFactor = 0.55f;
+    m.useNativeLegatoSlide = true;
+    m.midiGuitarModePerString = false;
+    m.useSustainPedalForLetRing = true;
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 20;   // Low-velocity D-1 triggers dead note on Ample Bass
+    m.palmMuteVelMin = 30;   m.palmMuteVelMax = 92;   // High-velocity D-1 triggers palm mute on Ample Bass
+    m.sustainVelMin  = 48;   m.sustainVelMax  = 124;  // C-1 Sustain (< 126 avoids accidental accent)
+    m.squealVelMin   = 126;  m.squealVelMax   = 127;  // Accent / Pop layer
+    m.sustainKeyswitch       = 12;         // C-1  (MIDI 12) -> Sustain
+    m.harmonicKeyswitch      = 13;         // C#-1 (MIDI 13) -> Natural Harmonic
+    m.pinchHarmonicKeyswitch = 12;         // C-1  (MIDI 12) @ Vel 126-127 -> Accent
+    m.palmMuteKeyswitch      = 14;         // D-1  (MIDI 14) -> Palm Mute
+    m.deadNoteKeyswitch      = 14;         // D-1  (MIDI 14) @ Vel 1-20 -> Dead Note
+    m.slideKeyswitch         = 16;         // E-1  (MIDI 16) -> Legato Slide
+    m.hammerOnKeyswitch      = 17;         // F-1  (MIDI 17) -> Hammer-On / Pull-Off
+    m.palmMuteGateFactor     = 0.56f;
+    m.deadNoteGateFactor     = 0.16f;
+    m.vibratoCC              = 1;
+    m.vibratoDepth           = 52;
     return m;
 }
 
 ArticulationMap ArticulationMap::createShreddage3() {
-    // Authentic Impact Soundworks Shreddage 3 Factory TACT 2/3 Keyswitch Preset
-    // (Stratus, Hydra, Serpent, Rogue, Jupiter, Argent, Legacy, Archtop)
-    // Kontakt uses C3 = MIDI 60, so Kontakt C-1 = MIDI 12 .. A-1 = MIDI 21.
+    return createShreddage35Factory();
+}
+
+ArticulationMap ArticulationMap::createShreddage3Velocity() {
+    return createShreddage35VelSplit6Str();
+}
+
+ArticulationMap ArticulationMap::createShreddage35Factory() {
+    // Impact Soundworks Shreddage 3 / 3.5 — 6-String Guitars (Telos, Stratus, Rogue, Legacy, Archtop)
+    // Kontakt Middle C = C3 (MIDI 60), 6-String Open Low E1 = MIDI 40.
+    // 6-String S3/S3.5 Articulation Keyswitches live in Octave 0 (C0 = MIDI 24 .. A0 = MIDI 33):
+    //   C0  (24) = Sustain
+    //   C#0 (25) = Mute (Palm Mute) — velocity also controls mute tightness (kept in 20..58 for tight realistic chug)
+    //   D0  (26) = Staccato / Slide
+    //   D#0 (27) = Power Chord Sustain | E0 (28) = Power Chord Mute | F0 (29) = Power Chord Staccato
+    //   G0  (31) = Choke | G#0 (32) = Harmonics | A0 (33) = Tapping / Pinch
     ArticulationMap m = createStandard();
-    m.presetName = "Shreddage 3 (TACT Keyswitches C-1..A-1 + Legato)";
-    m.pitchBendRangeSemitones = 2;       // Shreddage 3 Engine default pitch bend range (±2 semitones)
+    m.presetName = "Shreddage 3.5 - 6-String (Telos/Stratus/Rogue: KS C0/C#0)";
+    m.pitchBendRangeSemitones = 2;
     m.midiOctaveOffset = 0;              // Standard guitar E2 (MIDI 40) = Kontakt E1
-    m.useVelocityArticulationRanges = false; // Full velocity dynamics; TACT latching KS selects articulation
-    m.nonLatchingKeyswitches = false;    // Shreddage 3 TACT keyswitches latch by default (KS (L))
-    m.useNativeLegatoHopo = true;        // Overlapping notes automatically trigger S3 Hammer-On / Pull-Off
-    m.useNativeLegatoSlide = true;       // Overlapping notes + Slide KS trigger S3 Legato Slide
+    m.useVelocityArticulationRanges = true;
+    m.nonLatchingKeyswitches = false;    // Shreddage 3.5 TACT keyswitches latch by default (KS (L))
+    m.useNativeLegatoHopo = true;        // Overlapping notes trigger S3.5 Hammer-On / Pull-Off natively
+    m.useNativeLegatoSlide = true;       // Overlapping notes + Slide KS trigger S3.5 Legato Slide
     m.midiGuitarModePerString = false;
-    m.useSustainPedalForLetRing = true;  // CC#64 Sustain Pedal holds Let Ring passages in S3
-    m.sustainKeyswitch       = 12;       // Kontakt C-1  (MIDI 12) -> Sustain
-    m.palmMuteKeyswitch      = 13;       // Kontakt C#-1 (MIDI 13) -> Palm Mute (velocity controls mute tightness)
-    m.slideKeyswitch         = 14;       // Kontakt D-1  (MIDI 14) -> Slide / Legato Slide
-    m.deadNoteKeyswitch      = 19;       // Kontakt G-1  (MIDI 19) -> Choke / Dead Note
-    m.harmonicKeyswitch      = 20;       // Kontakt G#-1 (MIDI 20) -> Natural Harmonics
-    m.pinchHarmonicKeyswitch = 21;       // Kontakt A-1  (MIDI 21) -> Pinch Harmonics (Squeal)
-    m.hammerOnKeyswitch      = -1;       // Handled natively by S3 Legato overlap engine
-    m.downstrokeKeyswitch    = -1;       // Let S3 intelligent alternate/downstroke picking handle strokes
+    m.useSustainPedalForLetRing = true;  // CC#64 Sustain Pedal holds Let Ring passages
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 22;   // Tightest choke/dead velocity band
+    m.palmMuteVelMin = 20;   m.palmMuteVelMax = 58;   // Realistic tight mute dynamics (also works if TACT velocity split is on!)
+    m.sustainVelMin  = 64;   m.sustainVelMax  = 120;  // Full sustain velocity band
+    m.squealVelMin   = 121;  m.squealVelMax   = 127;  // Top velocity layer for Pinch/Squeal
+    m.sustainKeyswitch       = 24;       // Kontakt C0  (MIDI 24) -> Sustain
+    m.palmMuteKeyswitch      = 25;       // Kontakt C#0 (MIDI 25) -> Palm Mute (Mute)
+    m.slideKeyswitch         = 26;       // Kontakt D0  (MIDI 26) -> Slide / Staccato
+    m.deadNoteKeyswitch      = 31;       // Kontakt G0  (MIDI 31) -> Choke / Dead Note
+    m.harmonicKeyswitch      = 32;       // Kontakt G#0 (MIDI 32) -> Natural Harmonics
+    m.pinchHarmonicKeyswitch = 33;       // Kontakt A0  (MIDI 33) -> Pinch Harmonics / Tapping
+    m.hammerOnKeyswitch      = -1;       // Handled natively by S3.5 Legato overlap engine
+    m.downstrokeKeyswitch    = -1;
     m.upstrokeKeyswitch      = -1;
     m.strumSpreadQuarters    = 0.028f;
-    m.palmMuteGateFactor     = 0.54f;
-    m.palmMuteVelocityScale  = 0.86f;    // S3 Mute depth scales with velocity
+    m.palmMuteGateFactor     = 0.52f;
+    m.palmMuteVelocityScale  = 0.55f;
     m.deadNoteGateFactor     = 0.16f;
-    m.deadNoteVelocityScale  = 0.85f;
+    m.deadNoteVelocityScale  = 0.35f;
     m.hammerVelocityScale    = 0.88f;
-    m.vibratoCC              = 1;        // CC#1 Mod Wheel -> Shreddage 3 Vibrato
+    m.vibratoCC              = 1;        // CC#1 Mod Wheel -> Shreddage 3.5 Vibrato
     m.vibratoDepth           = 72;
     return m;
 }
 
-ArticulationMap ArticulationMap::createShreddage3Velocity() {
-    // Shreddage 3 TACT Velocity-Layered Snapshot Preset
-    // (For factory snapshots where C-1 maps Mute Vel 1-59, Sustain Vel 60-119, Pinch Vel 120-127)
-    ArticulationMap m = createShreddage3();
-    m.presetName = "Shreddage 3 (TACT Velocity Split + KS)";
-    m.useVelocityArticulationRanges = true;
-    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 24;
-    m.palmMuteVelMin = 1;    m.palmMuteVelMax = 59;   // S3 TACT default velocity split for Mute
-    m.sustainVelMin  = 60;   m.sustainVelMax  = 119;  // S3 TACT default velocity split for Sustain
-    m.squealVelMin   = 120;  m.squealVelMax   = 127;  // S3 TACT top-velocity Pinch Harmonic / Squeal
-    m.sustainKeyswitch       = 12; // Kontakt C-1 (main velocity-layered KS)
-    m.palmMuteKeyswitch      = 12; // Same base KS C-1, selected via Vel 1-59
-    m.slideKeyswitch         = 14; // Kontakt D-1 -> Slide
-    m.deadNoteKeyswitch      = 19; // Kontakt G-1 -> Choke
-    m.harmonicKeyswitch      = 20; // Kontakt G#-1 -> Natural Harmonics
-    m.pinchHarmonicKeyswitch = 12; // Same base KS C-1, selected via Vel 120-127
+ArticulationMap ArticulationMap::createShreddage35VelSplit6Str() {
+    // Shreddage 3 / 3.5 — 6-String Velocity-Split Snapshot (C0 shared: Vel 1-58 Mute / 64-119 Sustain)
+    ArticulationMap m = createShreddage35Factory();
+    m.presetName = "Shreddage 3.5 - 6-String Vel Split (C0: 1-58 PM / 64-119 Sus)";
+    m.sustainKeyswitch       = 24;       // Kontakt C0 (MIDI 24)
+    m.palmMuteKeyswitch      = 24;       // Same base KS C0, selected strictly via Vel 16-58
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 22;
+    m.palmMuteVelMin = 16;   m.palmMuteVelMax = 58;
+    m.sustainVelMin  = 64;   m.sustainVelMax  = 119;
+    m.squealVelMin   = 120;  m.squealVelMax   = 127;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createShreddage35Keyswitch() {
+    // Impact Soundworks Shreddage 3 / 3.5 — 7/8-String Extended Range (Hydra, Argent, Serpent, Jupiter)
+    // Because 7/8-string guitars play down to B0 (35) / F#0 (30) / C#0 (25), keyswitches shift down 1 octave to C-1..A-1 (MIDI 12..21).
+    ArticulationMap m = createShreddage35Factory();
+    m.presetName = "Shreddage 3.5 - 7/8-String (Hydra/Argent/Serpent: KS C-1/C#-1)";
+    m.sustainKeyswitch       = 12;       // Kontakt C-1  (MIDI 12) -> Sustain
+    m.palmMuteKeyswitch      = 13;       // Kontakt C#-1 (MIDI 13) -> Palm Mute (Mute)
+    m.slideKeyswitch         = 14;       // Kontakt D-1  (MIDI 14) -> Slide
+    m.deadNoteKeyswitch      = 19;       // Kontakt G-1  (MIDI 19) -> Choke
+    m.harmonicKeyswitch      = 20;       // Kontakt G#-1 (MIDI 20) -> Harmonics
+    m.pinchHarmonicKeyswitch = 21;       // Kontakt A-1  (MIDI 21) -> Pinch Harmonics
+    return m;
+}
+
+ArticulationMap ArticulationMap::createShreddage35VelSplit8Str() {
+    // Shreddage 3 / 3.5 — 7/8-String Velocity-Split Snapshot (C-1 shared: Vel 1-58 Mute / 64-119 Sustain)
+    ArticulationMap m = createShreddage35Keyswitch();
+    m.presetName = "Shreddage 3.5 - 7/8-String Vel Split (C-1: 1-58 PM / 64-119 Sus)";
+    m.sustainKeyswitch       = 12;       // Kontakt C-1 (MIDI 12)
+    m.palmMuteKeyswitch      = 12;       // Same base KS C-1, selected strictly via Vel 16-58
+    m.palmMuteVelMin = 16;   m.palmMuteVelMax = 58;
+    m.sustainVelMin  = 64;   m.sustainVelMax  = 119;
+    m.squealVelMin   = 120;  m.squealVelMax   = 127;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createShreddage35PowerChords() {
+    // Shreddage 3 / 3.5 — 6-String Power Chords (D#0 Power Chord Sustain / E0 Power Chord Mute)
+    ArticulationMap m = createShreddage35Factory();
+    m.presetName = "Shreddage 3.5 - Power Chords 6-String (D#0 Sus / E0 PM)";
+    m.sustainKeyswitch       = 27;       // Kontakt D#0 (MIDI 27) -> Power Chord Sustain
+    m.palmMuteKeyswitch      = 28;       // Kontakt E0  (MIDI 28) -> Power Chord Mute
+    m.slideKeyswitch         = 26;       // Kontakt D0  (MIDI 26) -> Slide
+    m.deadNoteKeyswitch      = 31;       // Kontakt G0  (MIDI 31) -> Choke
+    m.harmonicKeyswitch      = 32;       // Kontakt G#0 (MIDI 32) -> Harmonics
+    m.pinchHarmonicKeyswitch = 33;       // Kontakt A0  (MIDI 33) -> Pinch Harmonics
+    m.palmMuteVelMin = 18;   m.palmMuteVelMax = 58;
+    m.sustainVelMin  = 64;   m.sustainVelMax  = 122;
+    m.palmMuteGateFactor     = 0.48f;
+    return m;
+}
+
+ArticulationMap ArticulationMap::createShreddage35Bass() {
+    // Shreddage 3 / 3.5 Bass (Abyss, Precision, Fretless — C-1 Sustain / C#-1 Mute, below Low E1 = MIDI 28)
+    ArticulationMap m = createShreddage35Keyswitch();
+    m.presetName = "Shreddage 3.5 Bass (Abyss / Precision - KS C-1/C#-1)";
+    m.deadNoteVelMin = 1;    m.deadNoteVelMax = 22;
+    m.palmMuteVelMin = 16;   m.palmMuteVelMax = 58;
+    m.sustainVelMin  = 64;   m.sustainVelMax  = 125;
+    m.squealVelMin   = 126;  m.squealVelMax   = 127;
+    m.palmMuteGateFactor     = 0.56f;
+    m.vibratoDepth           = 54;
     return m;
 }
 

@@ -336,11 +336,22 @@ struct ArticulationMap {
     static ArticulationMap createOrangeTreeEvolutionVelocity();
     static ArticulationMap createOrangeTreeEvolutionMidiGuitar();
     static ArticulationMap createOrangeTreeEvolutionBass();
-    static ArticulationMap createShreddage3();
-    static ArticulationMap createShreddage3Velocity();
+    static ArticulationMap createShreddage3();              // Alias -> Shreddage 3.5 6-String (Telos/Stratus/Rogue C0..A0)
+    static ArticulationMap createShreddage3Velocity();      // Alias -> Shreddage 3.5 6-String Vel Split (C0)
+    static ArticulationMap createShreddage35Factory();      // Shreddage 3.5 6-String (Telos/Stratus/Rogue — KS C0 Sus / C#0 PM)
+    static ArticulationMap createShreddage35VelSplit6Str(); // Shreddage 3.5 6-String Vel Split (C0: Vel 1-58 PM / 64-119 Sus)
+    static ArticulationMap createShreddage35Keyswitch();    // Shreddage 3.5 7/8-String (Hydra/Argent/Serpent — KS C-1 Sus / C#-1 PM)
+    static ArticulationMap createShreddage35VelSplit8Str(); // Shreddage 3.5 7/8-String Vel Split (C-1: Vel 1-58 PM / 64-119 Sus)
+    static ArticulationMap createShreddage35PowerChords();  // Shreddage 3.5 Power Chords 6-String (D#0 Sus / E0 PM)
+    static ArticulationMap createShreddage35Bass();         // Shreddage 3.5 Bass (Abyss / Precision — KS C-1 / C#-1)
+    static ArticulationMap createAmpleGuitar();             // Alias -> Ample Guitar Electric (C0..F0)
+    static ArticulationMap createAmpleGuitarElectric();     // Ample Guitar Electric (AGP/AGG/AGF/AGTC/AGSC — C0..F0)
+    static ArticulationMap createAmpleGuitarAcoustic();     // Ample Guitar Acoustic (AGM/AGT/AGL/AGH/AGPF — C0..F0)
+    static ArticulationMap createAmpleMetalEclipse();       // Ample Metal Eclipse (AME — C0..F0, Heavy PM + Pinch)
+    static ArticulationMap createAmpleMetalHellrazer();     // Ample Metal Hellrazer (AMH 9-String — C-1..F-1)
+    static ArticulationMap createAmpleBass();               // Ample Bass (ABP/ABJ/ABY/AMR — C-1..F-1)
     static ArticulationMap createStandard();
     static ArticulationMap createOud();
-    static ArticulationMap createAmpleGuitar();
     static ArticulationMap createOdinII();
 };
 

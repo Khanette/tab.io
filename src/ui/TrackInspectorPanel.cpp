@@ -1,4 +1,5 @@
 #include "TrackInspectorPanel.h"
+#include "../audio/BuiltInFx.h"
 
 namespace notate {
 
@@ -182,7 +183,27 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
 
     vstiLoadBtn.setWantsKeyboardFocus(false);
     vstiLoadBtn.onClick = [this]() {
-        if (onRequestLoadPlugin) onRequestLoadPlugin(activeTrackIndex, true, -1);
+        auto builtIns = BuiltInFxRegistry::getInstrumentDescriptions();
+        if (!builtIns.isEmpty() && onQuickLoadInstrument) {
+            juce::PopupMenu menu;
+            menu.addSectionHeader(i18n::tr("Built-in Studio Instruments (Instant)", "Dahili Stüdyo Enstrümanları (Hazır)"));
+            for (int bi = 0; bi < builtIns.size(); ++bi)
+                menu.addItem(100 + bi, builtIns[bi].name);
+            menu.addSeparator();
+            menu.addItem(1, i18n::tr("Browse All VSTi / VST3 Instruments...", "Tüm VSTi / VST3 Enstrümanlara Göz At..."));
+
+            int targetTrack = activeTrackIndex;
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&vstiLoadBtn),
+                [this, targetTrack, builtIns](int chosen) {
+                    if (chosen == 1) {
+                        if (onRequestLoadPlugin) onRequestLoadPlugin(targetTrack, true, -1);
+                    } else if (chosen >= 100 && chosen < 100 + builtIns.size()) {
+                        if (onQuickLoadInstrument) onQuickLoadInstrument(targetTrack, builtIns[chosen - 100]);
+                    }
+                });
+        } else if (onRequestLoadPlugin) {
+            onRequestLoadPlugin(activeTrackIndex, true, -1);
+        }
     };
     vstiGuiBtn.setWantsKeyboardFocus(false);
     vstiGuiBtn.setTooltip("Open VST3 Plugin Window");
@@ -215,8 +236,33 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
         auto& row = fxRows[static_cast<size_t>(i)];
         row.loadBtn.setButtonText("+ FX Slot " + juce::String(i + 1));
         row.loadBtn.setWantsKeyboardFocus(false);
+        row.loadBtn.addMouseListener(this, false);
         row.loadBtn.onClick = [this, i]() {
-            if (onRequestLoadPlugin) onRequestLoadPlugin(activeTrackIndex, false, i);
+            if (suppressNextFxClick) {
+                suppressNextFxClick = false;
+                return;
+            }
+            auto builtIns = BuiltInFxRegistry::getDescriptions();
+            if (!builtIns.isEmpty() && onQuickLoadFx) {
+                juce::PopupMenu menu;
+                menu.addSectionHeader(i18n::tr("Built-in Studio FX (Instant)", "Dahili Stüdyo FX (Hazır)"));
+                for (int bi = 0; bi < builtIns.size(); ++bi)
+                    menu.addItem(100 + bi, builtIns[bi].name);
+                menu.addSeparator();
+                menu.addItem(1, i18n::tr("Browse All VST2 / VST3 / Built-in FX...", "Tüm VST2 / VST3 / Dahili FX'lere Göz At..."));
+
+                int targetTrack = activeTrackIndex;
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fxRows[static_cast<size_t>(i)].loadBtn),
+                    [this, targetTrack, i, builtIns](int chosen) {
+                        if (chosen == 1) {
+                            if (onRequestLoadPlugin) onRequestLoadPlugin(targetTrack, false, i);
+                        } else if (chosen >= 100 && chosen < 100 + builtIns.size()) {
+                            if (onQuickLoadFx) onQuickLoadFx(targetTrack, i, builtIns[chosen - 100]);
+                        }
+                    });
+            } else if (onRequestLoadPlugin) {
+                onRequestLoadPlugin(activeTrackIndex, false, i);
+            }
         };
         row.guiBtn.setWantsKeyboardFocus(false);
         row.guiBtn.onClick = [this, i]() { engine.openTrackFxEditor(activeTrackIndex, i); };
@@ -250,6 +296,8 @@ TrackInspectorPanel::TrackInspectorPanel(AudioEngine& engineRef)
 
 TrackInspectorPanel::~TrackInspectorPanel() {
     trackListBox.removeMouseListener(this);
+    for (auto& row : fxRows)
+        row.loadBtn.removeMouseListener(this);
 }
 
 void TrackInspectorPanel::drawInstrumentIcon(juce::Graphics& g, const Track& tr, juce::Rectangle<float> bounds) {
@@ -538,8 +586,9 @@ void TrackInspectorPanel::refreshDisplay() {
         auto fxName = engine.getTrackFxName(activeTrackIndex, i);
         bool hasFx = fxName.isNotEmpty();
         row.loadBtn.setButtonText(hasFx ? fxName : ("+ FX Slot " + juce::String(i + 1)));
+        bool isBuiltInName = hasFx && BuiltInFxRegistry::isBuiltInName(fxName);
         row.loadBtn.setColour(juce::TextButton::buttonColourId,
-            hasFx ? theme::accentBlue.darker(0.55f) : theme::bgElevated);
+            hasFx ? (isBuiltInName ? juce::Colour(0xff92400e) : theme::accentBlue.darker(0.55f)) : theme::bgElevated);
         row.guiBtn.setEnabled(hasFx);
         row.bypassBtn.setEnabled(hasFx);
         row.bypassBtn.setToggleState(hasFx && engine.isTrackFxBypassed(activeTrackIndex, i), juce::dontSendNotification);
@@ -653,6 +702,48 @@ void TrackInspectorPanel::paintListBoxItem(int row, juce::Graphics& g, int width
 }
 
 void TrackInspectorPanel::mouseDown(const juce::MouseEvent& e) {
+    // 1) Check if user started interacting with one of the 4 FX slot buttons (drag-reorder or right-click menu)
+    for (int i = 0; i < 4; ++i) {
+        if (e.eventComponent == &fxRows[static_cast<size_t>(i)].loadBtn) {
+            suppressNextFxClick = false;
+            bool hasFx = engine.getTrackFxName(activeTrackIndex, i).isNotEmpty();
+            if (e.mods.isRightButtonDown() && hasFx) {
+                juce::PopupMenu menu;
+                menu.addItem(1, i18n::tr("Move FX Up", "FX'i Yukarı Taşı"), i > 0);
+                menu.addItem(2, i18n::tr("Move FX Down", "FX'i Aşağı Taşı"), i < 3);
+                menu.addSeparator();
+                menu.addItem(3, i18n::tr("Open Plugin Window", "Eklenti Penceresini Aç"));
+                menu.addItem(4, i18n::tr("Bypass FX", "FX Bypass"), true, engine.isTrackFxBypassed(activeTrackIndex, i));
+                menu.addItem(5, i18n::tr("Remove FX", "FX'i Kaldır"));
+                int trIdx = activeTrackIndex;
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fxRows[static_cast<size_t>(i)].loadBtn),
+                    [this, trIdx, i](int res) {
+                        if (res == 1 && onMoveFxRequested) onMoveFxRequested(trIdx, i, i - 1);
+                        else if (res == 2 && onMoveFxRequested) onMoveFxRequested(trIdx, i, i + 1);
+                        else if (res == 3) engine.openTrackFxEditor(trIdx, i);
+                        else if (res == 4) {
+                            engine.setTrackFxBypassed(trIdx, i, !engine.isTrackFxBypassed(trIdx, i));
+                            refreshDisplay();
+                        } else if (res == 5) {
+                            engine.removeTrackFx(trIdx, i);
+                            refreshDisplay();
+                        }
+                    });
+                return;
+            }
+            if (e.mods.isLeftButtonDown() && hasFx) {
+                auto rel = e.getEventRelativeTo(this);
+                dragFxSourceSlot = i;
+                dragFxStartY = rel.y;
+                dragFxCurrentY = rel.y;
+                dragFxTargetSlot = i;
+                isDraggingFxSlot = false;
+            }
+            return;
+        }
+    }
+
+    // 2) Track list drag-and-drop
     if (!song || song->tracks.size() <= 1) return;
     if (!e.mods.isLeftButtonDown() || e.mods.isRightButtonDown()) return;
     if (e.eventComponent == &trackListBox.getVerticalScrollBar()
@@ -673,6 +764,36 @@ void TrackInspectorPanel::mouseDown(const juce::MouseEvent& e) {
 }
 
 void TrackInspectorPanel::mouseDrag(const juce::MouseEvent& e) {
+    // 1) FX Slot drag-and-drop
+    if (dragFxSourceSlot >= 0) {
+        if (!e.mods.isLeftButtonDown()) return;
+        auto rel = e.getEventRelativeTo(this);
+        dragFxCurrentY = rel.y;
+
+        if (!isDraggingFxSlot && std::abs(rel.y - dragFxStartY) >= 5) {
+            isDraggingFxSlot = true;
+            suppressNextFxClick = true;
+            fxRows[static_cast<size_t>(dragFxSourceSlot)].loadBtn.setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        }
+        if (!isDraggingFxSlot) return;
+
+        // Find closest FX slot 0..3 by vertical center
+        int bestSlot = dragFxSourceSlot;
+        int bestDist = 100000;
+        for (int s = 0; s < 4; ++s) {
+            int cy = fxRows[static_cast<size_t>(s)].loadBtn.getBounds().getCentreY();
+            int d = std::abs(rel.y - cy);
+            if (d < bestDist) {
+                bestDist = d;
+                bestSlot = s;
+            }
+        }
+        dragFxTargetSlot = bestSlot;
+        repaint();
+        return;
+    }
+
+    // 2) Track list drag-and-drop
     if (dragSourceRow < 0 || !song || song->tracks.size() <= 1) return;
     if (!e.mods.isLeftButtonDown()) return;
 
@@ -706,6 +827,27 @@ void TrackInspectorPanel::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void TrackInspectorPanel::mouseUp(const juce::MouseEvent&) {
+    // 1) Complete FX Slot drag-and-drop
+    if (dragFxSourceSlot >= 0) {
+        int fromSlot = dragFxSourceSlot;
+        int toSlot = dragFxTargetSlot;
+        bool wasDragging = isDraggingFxSlot;
+
+        fxRows[static_cast<size_t>(fromSlot)].loadBtn.setMouseCursor(juce::MouseCursor::NormalCursor);
+        dragFxSourceSlot = -1;
+        dragFxTargetSlot = -1;
+        isDraggingFxSlot = false;
+
+        if (wasDragging) {
+            suppressNextFxClick = true; // Prevent TextButton::clicked() from popping up the FX menu after drag
+            if (toSlot >= 0 && toSlot < 4 && toSlot != fromSlot && onMoveFxRequested)
+                onMoveFxRequested(activeTrackIndex, fromSlot, toSlot);
+        }
+        repaint();
+        return;
+    }
+
+    // 2) Complete Track list drag-and-drop
     if (dragSourceRow < 0) return;
 
     int fromRow = dragSourceRow;
@@ -777,6 +919,59 @@ void TrackInspectorPanel::paint(juce::Graphics& g) {
     g.fillRect(meterRect.getX(), meterRect.getY() + 1.0f, wL, 3.5f);
     g.setColour(meterR > 0.9f ? theme::accentRed : theme::accentCyan);
     g.fillRect(meterRect.getX(), meterRect.getY() + 5.5f, wR, 3.5f);
+}
+
+void TrackInspectorPanel::paintOverChildren(juce::Graphics& g) {
+    // Subtle 2x3 drag handle grip dots on every loaded FX slot so users immediately know slots are draggable
+    for (int i = 0; i < 4; ++i) {
+        if (engine.getTrackFxName(activeTrackIndex, i).isEmpty()) continue;
+        auto b = fxRows[static_cast<size_t>(i)].loadBtn.getBounds().toFloat();
+        float gx = b.getX() + 6.5f;
+        float gy0 = b.getCentreY() - 4.5f;
+        g.setColour(juce::Colours::white.withAlpha((isDraggingFxSlot && i == dragFxSourceSlot) ? 0.9f : 0.45f));
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 2; ++c)
+                g.fillEllipse(gx + c * 3.4f, gy0 + r * 3.8f, 1.8f, 1.8f);
+        }
+    }
+
+    // Visual drag-and-drop feedback for FX slot reordering
+    if (isDraggingFxSlot && dragFxSourceSlot >= 0 && dragFxSourceSlot < 4) {
+        auto srcB = fxRows[static_cast<size_t>(dragFxSourceSlot)].loadBtn.getBounds().toFloat();
+        g.setColour(theme::bgDarkest.withAlpha(0.45f));
+        g.fillRoundedRectangle(srcB, 4.0f);
+
+        if (dragFxTargetSlot >= 0 && dragFxTargetSlot < 4) {
+            auto dstRow = fxRows[static_cast<size_t>(dragFxTargetSlot)].loadBtn.getBounds().toFloat();
+            auto fullRow = dstRow.withRight(static_cast<float>(fxRows[static_cast<size_t>(dragFxTargetSlot)].removeBtn.getRight()));
+            if (dragFxTargetSlot != dragFxSourceSlot) {
+                g.setColour(theme::accentCyan.withAlpha(0.18f));
+                g.fillRoundedRectangle(fullRow, 4.0f);
+                g.setColour(theme::accentCyan);
+                g.drawRoundedRectangle(fullRow.reduced(0.5f), 4.0f, 1.8f);
+
+                // Insertion indicator line on top (moving up) or bottom (moving down)
+                float lineY = (dragFxTargetSlot < dragFxSourceSlot) ? (fullRow.getY() - 1.5f) : (fullRow.getBottom() + 1.5f);
+                g.fillRect(fullRow.getX() + 4.0f, lineY - 1.25f, fullRow.getWidth() - 8.0f, 2.5f);
+                g.fillEllipse(fullRow.getX() + 1.0f, lineY - 3.0f, 6.0f, 6.0f);
+                g.fillEllipse(fullRow.getRight() - 7.0f, lineY - 3.0f, 6.0f, 6.0f);
+            }
+        }
+
+        // Floating translucent ghost pill tracking cursor Y
+        juce::String fxName = engine.getTrackFxName(activeTrackIndex, dragFxSourceSlot);
+        float ghostH = srcB.getHeight();
+        float ghostY = std::clamp(static_cast<float>(dragFxCurrentY) - ghostH * 0.5f,
+                                  static_cast<float>(fxRows[0].loadBtn.getY() - 6),
+                                  static_cast<float>(fxRows[3].loadBtn.getBottom() + 6 - ghostH));
+        auto ghostR = juce::Rectangle<float>(srcB.getX() + 4.0f, ghostY, srcB.getWidth() - 8.0f, ghostH);
+        g.setColour(theme::accentBlue.withAlpha(0.82f));
+        g.fillRoundedRectangle(ghostR, 5.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.drawRoundedRectangle(ghostR, 5.0f, 1.2f);
+        g.setFont(juce::Font(11.5f, juce::Font::bold));
+        g.drawText(fxName, ghostR.reduced(8.0f, 0.0f), juce::Justification::centred, true);
+    }
 }
 
 void TrackInspectorPanel::resized() {

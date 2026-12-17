@@ -283,15 +283,27 @@ bool MidiExporter::exportSongToMidi(const Song& song, const juce::File& file) {
                             noteLen = totalTicks + 28.0; // Guaranteed legato overlap
 
                         if (keyswitch >= 0 && keyswitch <= 127 && !track.isPercussion) {
-                            double ksTick = std::max(0.0, noteStartTick - 6.0);
                             size_t chSlot = static_cast<size_t>(std::clamp(ch - 1, 0, 15));
-                            if (art.nonLatchingKeyswitches) {
-                                seq.addEvent(juce::MidiMessage::noteOn(ch, keyswitch, static_cast<juce::uint8>(100)), ksTick);
-                                seq.addEvent(juce::MidiMessage::noteOff(ch, keyswitch), noteStartTick + std::min(noteLen * 0.65, 64.0));
-                            } else if (keyswitch != lastKeyswitchSent[chSlot]) {
-                                seq.addEvent(juce::MidiMessage::noteOn(ch, keyswitch, static_cast<juce::uint8>(100)), ksTick);
-                                seq.addEvent(juce::MidiMessage::noteOff(ch, keyswitch), ksTick + 12.0);
-                                lastKeyswitchSent[chSlot] = keyswitch;
+                            bool shouldEmitKs = art.nonLatchingKeyswitches
+                                || (bIdx == 0 && nOrder == 0)
+                                || (keyswitch != lastKeyswitchSent[chSlot]);
+                            if (shouldEmitKs) {
+                                double ksTick = noteStartTick - 8.0;
+                                if (ksTick < 0.0) {
+                                    ksTick = 0.0;
+                                    if (noteStartTick < 6.0)
+                                        noteStartTick = 6.0;
+                                }
+                                if (art.nonLatchingKeyswitches) {
+                                    seq.addEvent(juce::MidiMessage::noteOn(ch, keyswitch, static_cast<juce::uint8>(100)), ksTick);
+                                    seq.addEvent(juce::MidiMessage::noteOff(ch, keyswitch), noteStartTick + std::min(noteLen * 0.65, 64.0));
+                                } else {
+                                    seq.addEvent(juce::MidiMessage::noteOn(ch, keyswitch, static_cast<juce::uint8>(100)), ksTick);
+                                    seq.addEvent(juce::MidiMessage::noteOff(ch, keyswitch), noteStartTick + std::min(noteLen * 0.45, 8.0));
+                                    lastKeyswitchSent[chSlot] = keyswitch;
+                                }
+                            } else if (!art.nonLatchingKeyswitches && bIdx == 0 && noteStartTick < 6.0) {
+                                noteStartTick = 6.0;
                             }
                         }
 
